@@ -35,6 +35,8 @@
  * the last known end of the live window plus the time since it last moved.
  */
 import type { Presentation } from '../../types/ir.js';
+import type { SliceReducer } from '../../types/kernel.js';
+import type { Effect } from '../../types/messages.js';
 import type { Stage } from '../../types/stage.js';
 
 export interface LiveCatchupOptions {
@@ -118,6 +120,21 @@ function activated(): boolean {
 function clampRate(rate: number): number {
   return Math.min(RATE_CEILING, Math.max(RATE_FLOOR, rate));
 }
+
+const QUIET: readonly [null, readonly Effect[]] = [null, []];
+const SOURCE: readonly [null, readonly Effect[]] = [
+  null,
+  [{ kind: 'emit', event: 'catchup:source', payload: {} }],
+];
+
+/**
+ * Says when the source goes or another comes, as `catchup:source`. It keeps
+ * no state: the reducer is where a stage sees a load and an unload. The
+ * message trace shows them too, but an engine with a trace listener builds
+ * an entry for every message.
+ */
+const reduceCatchup: SliceReducer<null> = (_slice, msg) =>
+  msg.type === 'LOAD' || msg.type === 'UNLOAD' ? SOURCE : QUIET;
 
 export default function liveCatchup(options: LiveCatchupOptions = {}): Stage {
   return {
@@ -262,16 +279,14 @@ export default function liveCatchup(options: LiveCatchupOptions = {}): Stage {
       element.addEventListener('play', onSettle);
       element.addEventListener('waiting', onWaiting);
       element.addEventListener('playing', onPlaying);
-      const offTrace = ctx.on('trace', (entry) => {
-        // A new source starts at its own edge.
-        const type = (entry as { msg: { type: string } }).msg.type;
-        if (type === 'LOAD' || type === 'UNLOAD') {
-          release();
-          moved = null;
-          stalled = false;
-          started = false;
-          knownEnd = null;
-        }
+      ctx.reduce('live-catchup', reduceCatchup as SliceReducer);
+      // A new source starts at its own edge.
+      const offSource = ctx.on('catchup:source', () => {
+        release();
+        moved = null;
+        stalled = false;
+        started = false;
+        knownEnd = null;
       });
 
       ctx.registerNamespace('catchup', {
@@ -299,7 +314,7 @@ export default function liveCatchup(options: LiveCatchupOptions = {}): Stage {
         element.removeEventListener('play', onSettle);
         element.removeEventListener('waiting', onWaiting);
         element.removeEventListener('playing', onPlaying);
-        offTrace();
+        offSource();
         release();
       };
     },

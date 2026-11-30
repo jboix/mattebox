@@ -12,7 +12,14 @@
  *
  * `engine.qoe` reads the current figures. `qoe:metrics` carries them, with
  * the reason, each time one changes. A new load starts them over.
+ *
+ * The stage's reducer watches the rendition and reports each change as
+ * `qoe:switch`, with the two rendition ids. The message trace shows the
+ * same, but an engine with a trace listener builds an entry for every
+ * message, and a stage in every preset would make every page pay for it.
  */
+import type { SliceReducer } from '../../types/kernel.js';
+import type { Effect } from '../../types/messages.js';
 import type { Stage } from '../../types/stage.js';
 
 export interface QoeMetrics {
@@ -32,6 +39,32 @@ declare module '../../index.js' {
   }
 }
 
+interface QoeSlice {
+  /** The video rendition the engine fetches, null before a load selects one. */
+  readonly rendition: string | null;
+}
+
+const INITIAL: QoeSlice = { rendition: null };
+const NONE: readonly Effect[] = [];
+
+/**
+ * Reports a change from one rendition to another. The first selection of
+ * a load is no switch, and neither is the one after an unload: the kernel
+ * holds no rendition in between.
+ */
+const reduceQoe: SliceReducer<QoeSlice> = (slice, _msg, kernel) => {
+  const state = slice ?? INITIAL;
+  const active = kernel.quality.active;
+  if (active === state.rendition) return [state, NONE];
+  const switched = state.rendition !== null && active !== null;
+  return [
+    { rendition: active },
+    switched
+      ? [{ kind: 'emit', event: 'qoe:switch', payload: { from: state.rendition, to: active } }]
+      : NONE,
+  ];
+};
+
 export default function qoe(): Stage {
   return {
     name: 'qoe',
@@ -46,7 +79,6 @@ export default function qoe(): Stage {
       let stallFrom: number | null = null;
       let stallTime = 0;
       let switches = 0;
-      let rendition: string | null = null;
 
       const now = (): number => performance.now() / 1000;
       const metrics = (): QoeMetrics => ({
@@ -67,7 +99,6 @@ export default function qoe(): Stage {
         finished = 0;
         stallFrom = null;
         switches = 0;
-        rendition = null;
       }
 
       function stall(): void {
@@ -109,16 +140,11 @@ export default function qoe(): Stage {
       element.addEventListener('timeupdate', onTime);
       element.addEventListener('seeking', onSeeking);
       const offStalled = ctx.on('playback:stalled', stall);
-      // Loads and switches show in the message trace, which every stage may read.
-      const offTrace = ctx.on('trace', (entry) => {
-        if ((entry as { msg: { type: string } }).msg.type === 'LOAD') reset();
-        const active = ctx.getState().quality.active;
-        if (active === rendition) return;
-        if (rendition !== null && active !== null) {
-          switches += 1;
-          report('switch');
-        }
-        rendition = active;
+      const offLoading = ctx.on('lifecycle:loading', reset);
+      ctx.reduce('qoe', reduceQoe as SliceReducer);
+      const offSwitch = ctx.on('qoe:switch', () => {
+        switches += 1;
+        report('switch');
       });
 
       ctx.registerNamespace('qoe', {
@@ -143,7 +169,8 @@ export default function qoe(): Stage {
         element.removeEventListener('timeupdate', onTime);
         element.removeEventListener('seeking', onSeeking);
         offStalled();
-        offTrace();
+        offLoading();
+        offSwitch();
       };
     },
   };

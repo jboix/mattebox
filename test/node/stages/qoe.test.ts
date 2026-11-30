@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import qoe, { type QoeMetrics } from '../../../src/stages/qoe/index.js';
+import type { KernelState, SliceReducer } from '../../../src/types/kernel.js';
+import type { Effect, Message } from '../../../src/types/messages.js';
 import type { StageContext } from '../../../src/types/stage.js';
 
 afterEach(() => {
@@ -18,9 +20,14 @@ function harness() {
   const events: Array<QoeMetrics & { reason: string }> = [];
   let active: string | null = null;
   let api: QoeMetrics | null = null;
+  let reducer: SliceReducer | null = null;
+  let slice: unknown;
+  const emitted: Effect[] = [];
   qoe().install({
     element,
-    getState: () => ({ quality: { active } }),
+    reduce: (_: string, fn: SliceReducer) => {
+      reducer = fn;
+    },
     emit: (_: string, payload: QoeMetrics & { reason: string }) => events.push(payload),
     on: (event: string, fn: (payload: unknown) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), fn]);
@@ -31,24 +38,46 @@ function harness() {
     },
   } as unknown as StageContext);
   const fire = (name: string) => element.dispatchEvent(new Event(name));
-  const trace = (type: string) => {
-    for (const fn of listeners.get('trace') ?? []) fn({ msg: { type } });
+  /** One message through the stage's reducer, its events delivered as the bus delivers them. */
+  const message = (type: string) => {
+    const kernel = { quality: { active } } as unknown as KernelState;
+    const [next, effects] = (reducer as unknown as SliceReducer)(
+      slice,
+      { type } as unknown as Message,
+      kernel,
+    );
+    slice = next;
+    for (const effect of effects) {
+      emitted.push(effect);
+      if (effect.kind !== 'emit') continue;
+      for (const fn of listeners.get(effect.event) ?? []) fn(effect.payload);
+    }
   };
   return {
     element,
     events,
+    emitted,
+    /** Whether a trace listener exists: with one, the engine builds an entry for every message. */
+    tracing: () => listeners.has('trace'),
     api: () => api as unknown as QoeMetrics,
     at(seconds: number) {
       clock = seconds;
     },
     fire,
+    /** A load as the engine makes one: the source before it goes first. */
     load() {
-      trace('LOAD');
+      if (active !== null) {
+        active = null;
+        message('UNLOAD');
+      }
+      for (const fn of listeners.get('lifecycle:loading') ?? []) fn({});
+      message('LOAD');
     },
     switchTo(id: string) {
       active = id;
-      trace('SEGMENT_LOADED');
+      message('SEGMENT_LOADED');
     },
+    message,
     stalled() {
       for (const fn of listeners.get('playback:stalled') ?? []) fn({});
     },
@@ -105,7 +134,29 @@ describe('the qoe stage', () => {
     h.switchTo('v2');
     h.switchTo('v3');
     expect(h.api().switches).toBe(2);
+    expect(h.events.map((e) => e.reason)).toEqual(['switch', 'switch']);
     h.load();
     expect(h.api()).toMatchObject({ startupTime: null, rebuffers: 0, switches: 0 });
+    // The next source's first selection is no switch either.
+    h.switchTo('v1');
+    expect(h.api().switches).toBe(0);
+    h.switchTo('v2');
+    expect(h.api().switches).toBe(1);
+  });
+
+  it('reports a switch with its two renditions, once, whatever messages follow', () => {
+    const h = harness();
+    h.load();
+    h.switchTo('v1');
+    h.switchTo('v2');
+    h.message('TIME_UPDATE');
+    h.message('SOURCEBUFFER_UPDATEEND');
+    expect(h.emitted).toEqual([
+      { kind: 'emit', event: 'qoe:switch', payload: { from: 'v1', to: 'v2' } },
+    ]);
+  });
+
+  it('does not listen to the trace', () => {
+    expect(harness().tracing()).toBe(false);
   });
 });

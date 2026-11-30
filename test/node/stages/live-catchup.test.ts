@@ -3,8 +3,8 @@ import { initialState } from '../../../src/kernel/reducer.js';
 import type { CatchupApi, LiveCatchupOptions } from '../../../src/stages/live-catchup/index.js';
 import liveCatchup, { catchupRate } from '../../../src/stages/live-catchup/index.js';
 import type { LiveInfo } from '../../../src/types/ir.js';
-import type { KernelState } from '../../../src/types/kernel.js';
-import type { Command } from '../../../src/types/messages.js';
+import type { KernelState, SliceReducer } from '../../../src/types/kernel.js';
+import type { Command, Message } from '../../../src/types/messages.js';
 
 const NARROW = { minRate: 0.96, maxRate: 1.04 };
 
@@ -59,7 +59,8 @@ function harness(options: LiveCatchupOptions = {}, info: LiveInfo = {}) {
   let api: CatchupApi | null = null;
   const emitted: Array<[string, unknown]> = [];
   const commands: Command[] = [];
-  const traces: Array<(entry: unknown) => void> = [];
+  const listeners = new Map<string, Array<(payload: unknown) => void>>();
+  let reducer: SliceReducer | null = null;
   liveCatchup(options).install({
     element: element as unknown as HTMLMediaElement,
     registerSink: () => undefined,
@@ -79,18 +80,34 @@ function harness(options: LiveCatchupOptions = {}, info: LiveInfo = {}) {
     addRequestHook: () => () => undefined,
     addResponseHook: () => () => undefined,
     request: async () => new Response(),
-    reduce: () => undefined,
+    reduce: (_name, fn) => {
+      reducer = fn as SliceReducer;
+    },
     dispatch: (command) => commands.push(command),
     load: () => undefined,
     preload: async () => undefined,
     emit: (event, payload) => emitted.push([event, payload]),
     on: (event, fn) => {
-      if (event === 'trace') traces.push(fn);
+      listeners.set(event, [...(listeners.get(event) ?? []), fn]);
       return () => undefined;
     },
   });
   return {
     element,
+    /** Whether a trace listener exists: with one, the engine builds an entry for every message. */
+    tracing: () => listeners.has('trace'),
+    /** One message through the stage's reducer, its events delivered as the bus delivers them. */
+    message(type: string) {
+      const [, effects] = (reducer as unknown as SliceReducer)(
+        undefined,
+        { type } as unknown as Message,
+        state as unknown as KernelState,
+      );
+      for (const effect of effects) {
+        if (effect.kind !== 'emit') continue;
+        for (const fn of listeners.get(effect.event) ?? []) fn(effect.payload);
+      }
+    },
     api: () => api as unknown as CatchupApi,
     emitted,
     commands,
@@ -258,6 +275,48 @@ describe('the live-catchup stage', () => {
     h.element.tick();
     expect(h.element.playbackRate).toBe(1);
     expect(h.api().target).toBeNull();
+  });
+
+  it.each(['LOAD', 'UNLOAD'])('on %s gives back its rate at once', (type) => {
+    useClock();
+    const h = harness();
+    h.element.currentTime = 96;
+    h.element.bufferedEnd = 99;
+    h.element.tick();
+    expect(h.element.playbackRate).toBeGreaterThan(1);
+    h.message(type);
+    // No time update has to come first: an unloaded element fires none.
+    expect(h.element.playbackRate).toBe(1);
+    expect(h.api().rate).toBe(1);
+  });
+
+  it.each(['LOAD', 'UNLOAD'])('on %s forgets where the viewer went', (type) => {
+    useClock();
+    const h = harness();
+    h.element.fire('playing');
+    h.element.currentTime = 40;
+    h.element.fire('seeked');
+    expect(h.api().active).toBe(false);
+    h.message(type);
+    expect(h.api().active).toBe(true);
+    expect(h.api().target).toBe(3);
+  });
+
+  it('leaves its state alone on any other message', () => {
+    useClock();
+    const h = harness();
+    h.element.currentTime = 96;
+    h.element.bufferedEnd = 99;
+    h.element.tick();
+    const rate = h.element.playbackRate;
+    expect(rate).toBeGreaterThan(1);
+    h.message('TIME_UPDATE');
+    h.message('SEGMENT_LOADED');
+    expect(h.element.playbackRate).toBe(rate);
+  });
+
+  it('does not listen to the trace', () => {
+    expect(harness().tracing()).toBe(false);
   });
 });
 

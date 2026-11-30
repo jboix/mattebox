@@ -61,6 +61,36 @@ export interface KernelBus extends Bus {
   namespaces(): ReadonlyMap<string, object>;
 }
 
+/**
+ * One trace entry. The digest walks the state, which on every message is
+ * the cost of tracing. The ring pays it at once: its entries outlive the
+ * state they describe. An entry only handed to listeners computes it when
+ * one reads it, from the state it holds until then, so a listener that
+ * reads the message alone pays nothing for the digest.
+ */
+function traceEntry(
+  t: number,
+  msg: Message,
+  effects: readonly Effect[],
+  state: KernelState,
+  kept: boolean,
+): TraceEntry {
+  const light = { t, msg: lighten(msg), effects: effects.map(lighten) };
+  if (kept) return { ...light, digest: digest(state) };
+  let pending: KernelState | null = state;
+  let value = '';
+  return {
+    ...light,
+    get digest(): string {
+      if (pending !== null) {
+        value = digest(pending);
+        pending = null;
+      }
+      return value;
+    },
+  };
+}
+
 export function createBus(options: CreateBusOptions): KernelBus {
   let reducer = options.reducer;
   const now = options.now ?? (() => globalThis.performance.now());
@@ -89,14 +119,9 @@ export function createBus(options: CreateBusOptions): KernelBus {
         state = next;
         // Without its bytes, so nothing here keeps the media alive; kept only
         // when a ring was asked for, and handed to whoever listens. With
-        // neither, nothing is built: the digest walks the state on every message.
+        // neither, nothing is built.
         if (traceBuffer.capacity > 0 || (listeners.get('trace')?.size ?? 0) > 0) {
-          const entry: TraceEntry = {
-            t: now(),
-            msg: lighten(msg),
-            effects: effects.map(lighten),
-            digest: digest(state),
-          };
+          const entry = traceEntry(now(), msg, effects, state, traceBuffer.capacity > 0);
           traceBuffer.push(entry);
           emitEvent('trace', entry);
         }

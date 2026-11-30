@@ -115,6 +115,30 @@ describe('trace ring buffer', () => {
     expect(entry).toMatchObject({ t: 42, msg: { type: 'SET_BUFFER_GOAL', seconds: 60 } });
     expect(entry?.digest).toMatch(/^[0-9a-f]{8}$/);
   });
+
+  it('hands a listener the same entry the ring keeps, digest included', () => {
+    const run = (traceCapacity: number) => {
+      const bus = createBus({
+        reducer: createReducer(),
+        initial: initialState(),
+        now: () => 42,
+        traceCapacity,
+      });
+      const heard: unknown[] = [];
+      bus.on('trace', (entry) => heard.push(entry));
+      bus.dispatch({ type: 'SET_BUFFER_GOAL', seconds: 60 });
+      bus.dispatch({ type: 'SET_BUFFER_GOAL', seconds: 30 });
+      return heard;
+    };
+    const kept = run(500);
+    const heard = run(0);
+    // Without a ring the digest is computed when read. It is still the
+    // digest of the state after that entry's message, not of the latest.
+    expect(JSON.parse(JSON.stringify(heard))).toEqual(JSON.parse(JSON.stringify(kept)));
+    const [first, second] = heard as Array<{ digest: string }>;
+    expect(first?.digest).not.toBe(second?.digest);
+    expect(first?.digest).toBe(first?.digest);
+  });
 });
 
 describe('registries', () => {

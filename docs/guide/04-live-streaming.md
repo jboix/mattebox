@@ -196,10 +196,14 @@ It adds `engine.catchup`.
 hls.js does. `engine.live.latency` counts to the window end the last
 playlist reported.
 
-| Event          | Payload                     |
-| -------------- | --------------------------- |
-| `catchup:rate` | `{ rate, latency, target }` |
-| `catchup:seek` | `{ latency, target }`       |
+| Event            | Payload                     |
+| ---------------- | --------------------------- |
+| `catchup:rate`   | `{ rate, latency, target }` |
+| `catchup:seek`   | `{ latency, target }`       |
+| `catchup:source` | `{}`                        |
+
+`catchup:source` fires when a source loads or unloads. The stage then
+gives the element back its rate and returns to the target.
 
 A speed menu reads `video.playbackRate`, so it shows the catch-up rate.
 Hide the menu while `engine.catchup.active` is true.

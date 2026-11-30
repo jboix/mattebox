@@ -39,6 +39,9 @@ engine.on('qoe:metrics', ({ reason, startupTime, rebuffers, rebufferDuration, sw
 `'switch'` each time a figure changes. `engine.qoe` reads the current
 figures. A new load starts them over.
 
+`qoe:switch` fires just before it on a quality change, with the two
+rendition ids as `{ from, to }`.
+
 ## The trace
 
 Every message the engine handles, and the effects it produced, is a trace
@@ -46,6 +49,9 @@ entry: a timestamp, the message, the effects, and a digest of the state
 after it. A byte payload is recorded as its length, `{ $bytes: n }`, never
 the bytes. The engine keeps none of them. It hands each one to `trace`
 listeners as it happens, so whoever wants a history keeps their own.
+Without a listener and without `traceCapacity` the engine builds no entry.
+With a listener alone, an entry computes its digest when you first read
+it, so a listener that reads only the message costs little.
 
 ```ts
 engine.on('trace', (entry) => {
