@@ -47,24 +47,31 @@ function dashInfo(flavor: string): { codecs: string; timescale: number } {
 // audio group and their segments hold no audio track, so a CODECS that
 // still names the master's audio codec promises Chromium a track the init
 // segment never delivers, and it rejects the append. Firefox and WebKit
-// let it pass, which is how the lie survived.
-function hlsCodecs(flavor: string): string {
+// let it pass, which is how the lie survived. The live variant with an
+// audio group names both.
+function hlsCodecs(flavor: string, audio = false): string {
   const key = `hls:${flavor}`;
   let meta = metaCache.get(key);
   if (meta === undefined) {
     const master = readFileSync(join(STREAMS, `${flavor}/master.m3u8`), 'utf8');
-    const codecs = /CODECS="([^"]+)"/.exec(master)?.[1] ?? '';
-    meta = { codecs: codecs.split(',')[0]?.trim() ?? '', timescale: 0 };
+    meta = { codecs: /CODECS="([^"]+)"/.exec(master)?.[1] ?? '', timescale: 0 };
     metaCache.set(key, meta);
   }
-  return meta.codecs;
+  return audio ? meta.codecs : (meta.codecs.split(',')[0]?.trim() ?? '');
 }
 
-function liveHlsMaster(flavor: string, t0: number): string {
+// `audio` adds a group with one rendition in a playlist of its own, the
+// shape of a live CMAF stream: two buffers, each with its own first segment.
+function liveHlsMaster(flavor: string, t0: number, audio: boolean): string {
   return [
     '#EXTM3U',
     '#EXT-X-VERSION:7',
-    `#EXT-X-STREAM-INF:BANDWIDTH=150000,RESOLUTION=320x180,CODECS="${hlsCodecs(flavor)}"`,
+    ...(audio
+      ? [
+          `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="/live/${flavor}/audio.m3u8?t0=${t0}"`,
+        ]
+      : []),
+    `#EXT-X-STREAM-INF:BANDWIDTH=150000,RESOLUTION=320x180,CODECS="${hlsCodecs(flavor, audio)}"${audio ? ',AUDIO="aud"' : ''}`,
     `/live/${flavor}/live.m3u8?t0=${t0}`,
   ].join('\n');
 }
@@ -81,7 +88,7 @@ function steerMaster(flavor: string): string {
   ].join('\n');
 }
 
-function liveHls(flavor: string, t0: number): string {
+function liveHls(flavor: string, t0: number, rendition: 'low' | 'aud-lo-en'): string {
   const elapsed = (Date.now() - t0) / 1000;
   const newest = Math.min(LIVE.total - 1, Math.floor(elapsed / LIVE.duration));
   const oldest = Math.max(0, newest - LIVE.window + 1);
@@ -92,11 +99,11 @@ function liveHls(flavor: string, t0: number): string {
     `#EXT-X-TARGETDURATION:${LIVE.duration}`,
     `#EXT-X-MEDIA-SEQUENCE:${oldest}`,
     `#EXT-X-PROGRAM-DATE-TIME:${new Date(t0 + oldest * LIVE.duration * 1000).toISOString()}`,
-    `#EXT-X-MAP:URI="/streams/${flavor}/init-low.mp4"`,
+    `#EXT-X-MAP:URI="/streams/${flavor}/init-${rendition}.mp4"`,
   ];
   for (let seq = oldest; seq <= newest; seq += 1) {
     lines.push(`#EXTINF:${LIVE.duration}.000,`);
-    lines.push(`/streams/${flavor}/seg-low-${String(seq).padStart(3, '0')}.m4s`);
+    lines.push(`/streams/${flavor}/seg-${rendition}-${String(seq).padStart(3, '0')}.m4s`);
   }
   if (ended) lines.push('#EXT-X-ENDLIST');
   return lines.join('\n');
@@ -546,16 +553,18 @@ function handle(req: IncomingMessage, res: ServerResponse): boolean {
     });
     return true;
   }
-  const liveMatch = /^\/live\/(h264|vp9)\/(live|master)\.(m3u8|mpd)$/.exec(url.pathname);
+  const liveMatch = /^\/live\/(h264|vp9)\/(live|audio|master|master-av)\.(m3u8|mpd)$/.exec(
+    url.pathname,
+  );
   if (liveMatch !== null) {
     const t0 = Number(url.searchParams.get('t0')) || Date.now();
     const [, flavor, name, kind] = liveMatch as unknown as [string, string, string, string];
     const body =
       kind === 'mpd'
         ? liveDash(flavor, t0)
-        : name === 'master'
-          ? liveHlsMaster(flavor, t0)
-          : liveHls(flavor, t0);
+        : name === 'master' || name === 'master-av'
+          ? liveHlsMaster(flavor, t0, name === 'master-av')
+          : liveHls(flavor, t0, name === 'audio' ? 'aud-lo-en' : 'low');
     text(res, kind === 'm3u8' ? (MIME['.m3u8'] as string) : (MIME['.mpd'] as string), body);
     return true;
   }

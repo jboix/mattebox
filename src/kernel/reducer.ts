@@ -373,6 +373,40 @@ function edgeStart(spanStart: number, edge: number): number {
   return Math.max(spanStart, edge - EDGE_INSET);
 }
 
+/**
+ * Seconds past the start of a buffered range that a seek to it lands. A
+ * browser reports the start rounded, so a seek to the reported value can
+ * fall just before the media. The playback watcher in
+ * videojs-http-streaming lands past the start for the same reason.
+ */
+const RANGE_INSET = 0.05;
+
+/**
+ * Where a pending seek has to move for the element to complete it, or null
+ * when it can stay. The scheduler counts a range that starts within the gap
+ * tolerance of the playhead as covering it, and fetches nothing before it.
+ * A seek to just before a segment boundary therefore gets a buffer that
+ * starts at the boundary, and the live start is such a seek. An element
+ * completes a seek only with media at the target itself: Chrome waits
+ * there, Firefox plays across. The seek moves to where every buffer has
+ * media, because no fetch will fill what lies before.
+ */
+function seekIntoBuffered(buffers: KernelState['buffers'], time: number): number | null {
+  let start = time;
+  let end = Number.POSITIVE_INFINITY;
+  for (const buffer of buffers.values()) {
+    const range = buffer.ranges.find((r) => r.start <= time + GAP_TOLERANCE && r.end > time);
+    // A buffer with nothing here yet: its segment is still on its way.
+    if (range === undefined) return null;
+    start = Math.max(start, range.start);
+    end = Math.min(end, range.end);
+  }
+  // Every buffer holds the target: the element completes the seek itself.
+  if (start <= time) return null;
+  const to = start + RANGE_INSET;
+  return to < end ? to : null;
+}
+
 /** Abort effects for every matching in-flight request, plus the state with them removed. */
 function abortInflight(
   state: KernelState,
@@ -1599,10 +1633,28 @@ function reduceFact(
         bufferErrors = new Map(bufferErrors);
         (bufferErrors as Map<string, number>).delete(msg.sbId);
       }
+      const updated: KernelState = { ...state, buffers, bufferErrors };
+      // A seek that waits just before what the buffers hold moves into it
+      // now. The playback watchdog reports such a seek too, but only after
+      // a second, and recovery acts on its second report: two seconds
+      // before the first frame of a live stream.
+      if (state.lifecycle.phase === 'ready' && state.playback.seeking) {
+        const to = seekIntoBuffered(buffers, state.playback.currentTime);
+        if (to !== null) {
+          // The target is the position from now on, so the appends that
+          // follow in the same turn do not move the seek again.
+          const moved: KernelState = {
+            ...updated,
+            playback: { ...updated.playback, currentTime: to },
+          };
+          const [scheduled, effects] = driveScheduling(moved, hooks, cfg);
+          return [scheduled, [{ kind: 'seekElement', to }, ...effects]];
+        }
+      }
       // An append completing is the natural moment to decide the next fetch,
       // so the buffer keeps filling toward the goal without waiting for the
       // next time update.
-      return driveScheduling({ ...state, buffers, bufferErrors }, hooks, cfg);
+      return driveScheduling(updated, hooks, cfg);
     }
 
     case 'SOURCEBUFFER_ERROR': {

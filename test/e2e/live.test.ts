@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { boot, disposeAll, play, sleep, start, until } from './harness.js';
+import { boot, disposeAll, flavor, play, sleep, start, traceEvents, until } from './harness.js';
 
 // Streams with no end: the fixture server slides a window over the
 // generated segments, anchored at boot time. The HLS edge is read from
@@ -49,4 +49,30 @@ it('19. seekToEdge lands within the hold-back', async () => {
     15_000,
   );
   expect(engine.live?.atEdge ?? false).toBe(true);
+});
+
+it('70. the live start plays from the edge without waiting for recovery', async () => {
+  // Joined 20 s in, so the edge is a segment boundary inside the window and
+  // the start seek lands just before the first segment of each track. With
+  // audio in a buffer of its own Chrome waits at such a seek, for media that
+  // no fetch brings: video alone it plays across. Left there, playback
+  // starts only when the watchdog has reported twice and recovery nudges.
+  const player = await boot({
+    src: 'hls-live',
+    url: `/live/${flavor}/master-av.m3u8?t0=${Date.now() - 20_000}`,
+  });
+  const { engine, video } = player;
+  start(player);
+  await until(
+    () => video.played.length > 0 && video.played.end(0) - video.played.start(0) > 0.5,
+    'half a second played',
+    15_000,
+  );
+  // The watchdog reports a stall where the playhead waits: none at the edge.
+  const stalls = engine.stats
+    .trace()
+    .flatMap((entry) => (entry.msg.type === 'STALLED' && entry.msg.at > 0 ? [entry.msg.at] : []));
+  expect(stalls).toEqual([]);
+  expect(traceEvents(player)).not.toContain('recovery:nudge');
+  expect(engine.error?.code ?? null).toBeNull();
 });
