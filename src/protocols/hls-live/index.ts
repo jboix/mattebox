@@ -486,7 +486,18 @@ export const createReduceHlsLive =
         state.target !== null && target !== null && target.renditionId !== state.target.renditionId;
       let awaitingTarget = state.awaitingTarget;
       let inflight = state.inflight;
-      if (switched && target !== null) {
+      // The window moved onto the very playlist this message merged, so no
+      // reload could bring a newer one. At startup the playlists land in the
+      // network's order: when another rung's comes first the window starts
+      // on it, and moves when the playing rendition's arrives. The reload
+      // loop takes the new target at its next tick.
+      const landed =
+        msg.type === 'PLAYLIST_REFRESHED' &&
+        target !== null &&
+        msg.renditionId === target.renditionId &&
+        inflight === null &&
+        !awaitingTarget;
+      if (switched && target !== null && !landed) {
         // A quality switch moved the window onto a playlist last fetched at
         // startup. Reload it now and hold the window until it lands. A reload
         // of that very rendition already in flight serves the same purpose.

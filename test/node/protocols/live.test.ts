@@ -438,6 +438,73 @@ describe('hls-live', () => {
     expect((state.live as { span: { end: number } }).span.end).toBeGreaterThan(advanced.span.end);
   });
 
+  it('at startup the playing rendition loads once, whichever playlist lands first', () => {
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="avc1.4d401f,mp4a.40.2"',
+      'low.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=3000000,CODECS="avc1.4d401f,mp4a.40.2"',
+      'high.m3u8',
+    ].join('\n');
+    let state = initialState();
+    [state] = reduce(state, { type: 'ATTACH', element: {} as HTMLMediaElement });
+    [state] = reduce(state, { type: 'LOAD', url: 'https://live.example/master.m3u8' });
+    let settled = settle(
+      reduce,
+      ...reduce(state, {
+        type: 'SEGMENT_LOADED',
+        trackId: 'manifest',
+        seq: 0,
+        bytes: bytes(master),
+        rtt: 5,
+        size: 500,
+      }),
+    );
+    state = settled.state;
+    const playing = state.quality.active as string;
+    const playlists = settled.effects.filter(
+      (e): e is Extract<Effect, { kind: 'fetch' }> =>
+        e.kind === 'fetch' && e.token.startsWith('hls:pl:'),
+    );
+    expect(playlists.map((e) => e.renditionId).sort()).toEqual(['v-1000000', 'v-3000000']);
+    // The other rung's playlist lands first, and the window starts on it.
+    const other = playlists.find((e) => e.renditionId !== playing);
+    const own = playlists.find((e) => e.renditionId === playing);
+    const land = (fetch: { token: string } | undefined) =>
+      settle(
+        reduce,
+        ...reduce(state, {
+          type: 'SEGMENT_LOADED',
+          trackId: (fetch as { token: string }).token,
+          seq: 0,
+          bytes: bytes(livePlaylist(5, 5)),
+          rtt: 5,
+          size: 500,
+        }),
+      );
+    settled = land(other);
+    state = settled.state;
+    expect(state.live).not.toBeNull();
+    // The playing rendition's playlist lands and the window moves onto it.
+    // It is as new as a playlist gets: no reload, and no hold on the window.
+    settled = land(own);
+    state = settled.state;
+    expect(settled.effects.filter((e) => e.kind === 'fetch' && e.url.endsWith('.m3u8'))).toEqual(
+      [],
+    );
+    expect(state['hls-live']).toMatchObject({
+      target: { renditionId: playing },
+      awaitingTarget: false,
+      inflight: null,
+      tickPending: true,
+    });
+    // The loop goes on from there: its tick reloads the playing rendition.
+    const [, tickFx] = reduce(state, { type: 'TICK', token: 'hls-live:reload' });
+    expect(tickFx).toContainEqual(
+      expect.objectContaining({ kind: 'fetch', token: `hls:live:refresh:${playing}` }),
+    );
+  });
+
   it('a reload older than the known window is ignored', () => {
     let { state } = bootHls(reduce);
     [state] = reduce(state, { type: 'TICK', token: 'hls-live:reload' });
