@@ -96,6 +96,9 @@ The element's own `MediaError` is reported the same way, as
 `MEDIA_DECODE_ERROR` or `MEDIA_CODEC_UNSUPPORTED`. The engine never restarts
 on its own.
 
+An error during a scan or a scrub is not fatal: the engine leaves the
+I-frame track and plays the normal stream. See [chapter 16](16-trick-play.md).
+
 ## The recovery stage
 
 The kernel retries network requests. `recovery` handles what retries don't,

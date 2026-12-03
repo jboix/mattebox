@@ -78,6 +78,7 @@ function install(
   };
   const dispatched: Command[] = [];
   const events: Array<{ event: string; payload: unknown }> = [];
+  const subscribed = new Map<string, (payload: unknown) => void>();
   let api: TrickApi | null = null;
   let transform: TransformStep | null = null;
   const ctx = {
@@ -93,6 +94,10 @@ function install(
     dispatch: (cmd: Command) => dispatched.push(cmd),
     request: options.request ?? (async () => new Response(null, { status: 404 })),
     emit: (event: string, payload: unknown) => events.push({ event, payload }),
+    on: (event: string, fn: (payload: unknown) => void) => {
+      subscribed.set(event, fn);
+      return () => subscribed.delete(event);
+    },
   } as unknown as StageContext;
   const teardown = trickPlay().install(ctx) as () => void;
   return {
@@ -105,6 +110,15 @@ function install(
     setState(update: Partial<KernelState>) {
       state = { ...state, ...update };
     },
+    /**
+     * What the kernel does when the I-frame track fails while it shows: it
+     * selects the track behind it, marks the failure, and says so.
+     */
+    failTrick() {
+      state = { ...state, tracks: { ...state.tracks, trickFailed: true } };
+      subscribed.get('tracks:selected')?.({ contentType: 'video', trackId: 'v' });
+    },
+    subscribed,
   };
 }
 
@@ -403,6 +417,124 @@ describe('engine.trick', () => {
   it('without an I-frame track there is nothing to scrub with', () => {
     const { api } = install({ withTrick: false });
     expect(() => api.scrubStart()).toThrow('no I-frame track');
+  });
+
+  it('a stream that carries the audio in its video segments does not scan', () => {
+    // The buffer was opened for both tracks, as the kernel types it.
+    const muxedBuffer = install();
+    muxedBuffer.setState({
+      buffers: new Map([
+        [
+          'sb:video',
+          { codecs: 'video/mp4; codecs="avc1.4d401e, mp4a.40.2"', ranges: [], pendingAppends: 0 },
+        ],
+      ]),
+    });
+    // Before a buffer exists, the playing track's declared codecs say it.
+    const base = presentation(true);
+    const period = base.periods[0] as Presentation['periods'][number];
+    const declared = install({
+      presentation: {
+        ...base,
+        periods: [
+          {
+            ...period,
+            tracks: period.tracks.map((t) =>
+              t.id === 'v'
+                ? { ...t, renditions: [{ ...rendition('v-r'), codecs: 'avc1.4d401e, mp4a.40.2' }] }
+                : t,
+            ),
+          },
+        ],
+      },
+    });
+    for (const { api, dispatched } of [muxedBuffer, declared]) {
+      expect(api.available).toBe(false);
+      expect(() => api.scrubStart()).toThrow('no I-frame track');
+      expect(() => api.setRate(8)).toThrow('no I-frame track');
+      expect(dispatched).toEqual([]);
+    }
+  });
+
+  it('a scan the I-frame track fails under ends on the normal stream, as it began', () => {
+    const { api, element, dispatched, events, failTrick } = install();
+    const goal = initialState().scheduling.bufferGoal;
+    api.setRate(8);
+    dispatched.length = 0;
+    element.play.mockClear();
+    failTrick();
+    expect(api.rate).toBe(1);
+    // The kernel selected the normal stream already; only the goal goes back.
+    expect(dispatched).toEqual([{ type: 'SET_BUFFER_GOAL', seconds: goal }]);
+    expect(element).toMatchObject({ playbackRate: 1, muted: false });
+    expect(element.play).toHaveBeenCalled();
+    expect(events.slice(-2)).toEqual([
+      { event: 'trick:stopped', payload: { rate: 8, reason: 'error' } },
+      { event: 'trick:rate', payload: { rate: 1 } },
+    ]);
+    // For the rest of the source there is nothing to scan or scrub with.
+    expect(api.available).toBe(false);
+    expect(() => api.setRate(8)).toThrow('no I-frame track');
+    expect(() => api.scrubStart()).toThrow('no I-frame track');
+    // The page's own changes after the failure are the page's.
+    element.playbackRate = 1.5;
+    element.fire('ratechange');
+    expect(element.playbackRate).toBe(1.5);
+    expect(dispatched).toHaveLength(1);
+  });
+
+  it('a rewind the I-frame track fails under stops stepping back', () => {
+    const { api, element, failTrick } = install();
+    api.setRate(-4);
+    failTrick();
+    const at = element.currentTime;
+    vi.advanceTimersByTime(1000);
+    expect(element.currentTime).toBe(at);
+    expect(api.rate).toBe(1);
+  });
+
+  it('a scrub the I-frame track fails under goes on as plain seeking until it ends', () => {
+    const { api, element, dispatched, events, failTrick } = install();
+    const goal = initialState().scheduling.bufferGoal;
+    api.scrubStart();
+    api.scrubTo(80);
+    dispatched.length = 0;
+    element.play.mockClear();
+    failTrick();
+    // The drag is still on: paused, and every position seeks the element.
+    expect(api.scrubbing).toBe(true);
+    expect(api.available).toBe(false);
+    expect(element.play).not.toHaveBeenCalled();
+    expect(dispatched).toEqual([]);
+    api.scrubStart();
+    api.scrubTo(90);
+    expect(element.currentTime).toBe(90);
+
+    api.scrubEnd(42);
+    expect(dispatched).toEqual([
+      { type: 'SEEK', to: 42 },
+      { type: 'SET_BUFFER_GOAL', seconds: goal },
+    ]);
+    expect(element).toMatchObject({ playbackRate: 1, muted: false });
+    expect(element.play).toHaveBeenCalled();
+    expect(api.scrubbing).toBe(false);
+    expect(events.at(-1)).toEqual({ event: 'trick:scrub-ended', payload: { time: 42 } });
+    expect(() => api.scrubStart()).toThrow('no I-frame track');
+  });
+
+  it('a track switch that is not a failure leaves a scan alone', () => {
+    const { api, subscribed } = install();
+    api.setRate(8);
+    subscribed.get('tracks:selected')?.({ contentType: 'audio', trackId: 'a' });
+    expect(api.rate).toBe(8);
+    expect(api.available).toBe(true);
+  });
+
+  it('detach stops listening for the failure', () => {
+    const { subscribed, teardown } = install();
+    expect(subscribed.has('tracks:selected')).toBe(true);
+    teardown();
+    expect(subscribed.has('tracks:selected')).toBe(false);
   });
 });
 

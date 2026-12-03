@@ -22,7 +22,7 @@ engine.trick.setRate(1); // back to normal playback
 | --------------- | ------------------------------------------------------------ |
 | `setRate(rate)` | Scans at `rate`: above 2 forward, below -2 backward; 1 stops |
 | `rate`          | The rate in force: 1, above 2, or below -2                   |
-| `available`     | True when the stream has an I-frame track to scan with       |
+| `available`     | True when the stream has an I-frame track it can scan with   |
 
 | Rate     | What plays                                                            |
 | -------- | --------------------------------------------------------------------- |
@@ -41,17 +41,26 @@ decode on their own, so the engine switches to it for scanning. Without one,
 `available` is false and `setRate` throws. Show your scan controls only when
 `available` is true.
 
+`available` is also false when the video segments carry the audio too, as
+most TS streams without a separate audio rendition do. An I-frame track
+holds video only, and the browser refuses it in a buffer opened for both.
+
+A failure of the I-frame track during a scan or a scrub does not end
+playback. The engine returns to the normal stream at the position reached,
+and `available` is false until you load another source. The failure is an
+`error` event with `fatal: false` and the I-frame track's `trackId`.
+
 Scanning stops by itself at the live edge, at the start and the end of the
 presentation, and when you load another source. It also stops when your
 page plays, pauses, or sets `playbackRate` during a scan, such as from a
 play button or a speed menu. The normal stream then plays in the state you
 asked for.
 
-| Event           | Payload            | When                                                                 |
-| --------------- | ------------------ | -------------------------------------------------------------------- |
-| `trick:started` | `{ rate }`         | Scanning starts                                                      |
-| `trick:rate`    | `{ rate }`         | The rate changes, a step from 4 to 8 included; 1 when scanning stops |
-| `trick:stopped` | `{ rate, reason }` | Scanning stops: `rate`, `edge`, `start`, `end`, `page`, or `load`    |
+| Event           | Payload            | When                                                                    |
+| --------------- | ------------------ | ----------------------------------------------------------------------- |
+| `trick:started` | `{ rate }`         | Scanning starts                                                         |
+| `trick:rate`    | `{ rate }`         | The rate changes, a step from 4 to 8 included; 1 when scanning stops    |
+| `trick:stopped` | `{ rate, reason }` | Scanning stops: `rate`, `edge`, `start`, `end`, `page`, `load`, `error` |
 
 ## Scrubbing
 
@@ -65,8 +74,9 @@ the pointer. Call these from your seek bar's pointer events.
 | `scrubEnd(time?)` | Seeks to `time`, returns to the normal stream, resumes if it was playing |
 | `scrubbing`       | True between `scrubStart` and `scrubEnd`                                 |
 
-`scrubStart` throws without an I-frame track. Without one, seek as the
-pointer moves, as usual.
+`scrubStart` throws while `available` is false. Seek as the pointer moves
+then, as usual. When the I-frame track fails during a scrub, the scrub goes
+on until `scrubEnd`, and `scrubTo` seeks the normal stream.
 
 | Event                 | Payload    | When             |
 | --------------------- | ---------- | ---------------- |

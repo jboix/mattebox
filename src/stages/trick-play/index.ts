@@ -17,6 +17,12 @@
  * (fitFragment), because an I-frame lasts one frame period and the buffer
  * would otherwise hold islands a fast rate stalls in. Another gives a TS
  * I-frame range the program tables it starts past.
+ *
+ * The I-frame track is an accessory. When it fails while it shows (an
+ * append or the decoder refuses it, a range or its playlist does not
+ * load), the kernel returns to the normal stream and reports the error as
+ * not fatal. This stage then puts back what it changed, and `available`
+ * reads false until the source changes.
  */
 import { fitFragment } from '../../containers/fmp4/fit.js';
 import { concat } from '../../containers/fmp4/writer.js';
@@ -30,6 +36,7 @@ import {
 } from '../../containers/mp4-box/index.js';
 import { looksLikeTransportStream, programTables } from '../../containers/ts-transmux/demux.js';
 import { findRendition, findTrackSite, isTrick } from '../../kernel/presentation.js';
+import { sbIdFor } from '../../kernel/sinks/mse-sink.js';
 import { isUnresolved, segmentAtTime } from '../../kernel/timeline.js';
 import type { ByteRange, Segment, Track } from '../../types/ir.js';
 import type { KernelState, SliceReducer } from '../../types/kernel.js';
@@ -43,7 +50,11 @@ declare module '../../index.js' {
 }
 
 export interface TrickApi {
-  /** True when the presentation has an I-frame track to scan with. */
+  /**
+   * True when the presentation has an I-frame track to scan with. False
+   * when the video segments carry the audio too, and from the moment the
+   * I-frame track fails until the source changes.
+   */
   readonly available: boolean;
   /** The rate in force: 1 for normal playback, above 2 forward, below -2 rewinding. */
   readonly rate: number;
@@ -51,20 +62,21 @@ export interface TrickApi {
    * Scans at `rate` through the I-frame track: above 2 forward, below -2
    * backward. 1 returns to normal playback. Throws a RangeError for any
    * other rate (set the element's `playbackRate` for those) and an Error
-   * without an I-frame track.
+   * while `available` is false.
    */
   setRate(rate: number): void;
   /** True between scrubStart and scrubEnd. */
   readonly scrubbing: boolean;
   /**
    * Starts scrubbing: the video switches to the I-frame track and pauses, so
-   * scrubTo shows the key frame at each position. Throws an Error without an
-   * I-frame track. A scan in progress hands over to the scrub.
+   * scrubTo shows the key frame at each position. Throws an Error while
+   * `available` is false. A scan in progress hands over to the scrub.
    */
   scrubStart(): void;
   /**
    * Shows the key frame at `time`. Call it on every pointer move: the
-   * browser drops a seek still in flight when a new one starts.
+   * browser drops a seek still in flight when a new one starts. After the
+   * I-frame track failed during the scrub, it seeks the normal stream.
    */
   scrubTo(time: number): void;
   /**
@@ -128,6 +140,25 @@ function trickTrack(state: Readonly<KernelState>): Track | null {
     if (track !== undefined) return track;
   }
   return null;
+}
+
+/**
+ * True when the video buffer holds the audio too: the segments carry both.
+ * An I-frame track carries video alone, and a SourceBuffer refuses an init
+ * segment with fewer tracks than its first one (W3C Media Source
+ * Extensions, initialization segment received). The refusal ends the
+ * element with a decode error, so such a stream does not scan.
+ */
+function muxed(state: Readonly<KernelState>): boolean {
+  if (state.buffers.get(sbIdFor('video'))?.codecs.includes(',') === true) return true;
+  const id = state.tracks.behindTrick ?? state.tracks.active.get('video');
+  const track = id === undefined ? undefined : findTrackSite(state.presentation, id)?.track;
+  return track?.renditions.some((r) => r.codecs?.includes(',') === true) === true;
+}
+
+/** The I-frame track, when the stream can scan with it and it has not failed. */
+function usableTrack(state: Readonly<KernelState>): Track | null {
+  return state.tracks.trickFailed === true || muxed(state) ? null : trickTrack(state);
 }
 
 /**
@@ -261,7 +292,7 @@ export default function trickPlay(): Stage {
       function begin(): void {
         if (saved !== null) return;
         const state = ctx.getState();
-        const trick = trickTrack(state) as Track;
+        const trick = usableTrack(state) as Track;
         saved = {
           mainTrackId: state.tracks.active.get('video') ?? null,
           bufferGoal: state.scheduling.bufferGoal,
@@ -327,6 +358,25 @@ export default function trickPlay(): Stage {
       // ---- scrubbing --------------------------------------------------
       let scrubbing = false;
 
+      /**
+       * The kernel left the I-frame track because it failed, and selected
+       * the normal stream again. A scan ends in the state it started from.
+       * A scrub goes on until scrubEnd as plain seeking, so the drag in
+       * progress still ends where the pointer is released.
+       */
+      const offSelected = ctx.on('tracks:selected', () => {
+        if (saved === null || ctx.getState().tracks.trickFailed !== true) return;
+        // The kernel selected the track already; restore leaves it alone.
+        saved = { ...saved, mainTrackId: null };
+        if (scrubbing) return;
+        stopTimer();
+        const was = rate;
+        rate = 1;
+        restore();
+        ctx.emit('trick:stopped', { rate: was, reason: 'error' });
+        ctx.emit('trick:rate', { rate: 1 });
+      });
+
       function clamp(time: number): number {
         const ranges = element.seekable;
         if (ranges.length === 0) return Math.max(0, time);
@@ -377,10 +427,10 @@ export default function trickPlay(): Stage {
 
       function scrubStart(): void {
         stale();
-        if (trickTrack(ctx.getState()) === null) {
+        if (scrubbing) return;
+        if (usableTrack(ctx.getState()) === null) {
           throw new Error('this presentation has no I-frame track to scrub with');
         }
-        if (scrubbing) return;
         if (saved !== null) {
           // A scan hands over: the trick track stays, the timer stops.
           stopTimer();
@@ -556,7 +606,7 @@ export default function trickPlay(): Stage {
 
       const api: TrickApi = {
         get available() {
-          return trickTrack(ctx.getState()) !== null;
+          return usableTrack(ctx.getState()) !== null;
         },
         get rate() {
           stale();
@@ -576,6 +626,8 @@ export default function trickPlay(): Stage {
         frameAt,
         setRate(next: number): void {
           stale();
+          // A scrub that lost the I-frame track ends first: no scan follows it.
+          if (scrubbing && ctx.getState().tracks.trickFailed === true) scrubEnd();
           // A scan replaces a scrub; what to restore stays the same.
           scrubbing = false;
           if (next === 1) {
@@ -587,7 +639,7 @@ export default function trickPlay(): Stage {
               `scan rate must be 1, above ${SCAN_THRESHOLD}, or below -${SCAN_THRESHOLD}, got ${next}; set the element's playbackRate for playback speed`,
             );
           }
-          if (trickTrack(ctx.getState()) === null) {
+          if (usableTrack(ctx.getState()) === null) {
             throw new Error('this presentation has no I-frame track to scan with');
           }
           const was = rate;
@@ -617,6 +669,7 @@ export default function trickPlay(): Stage {
 
       return () => {
         stopTimer();
+        offSelected();
         for (const bitmap of frames.values()) bitmap.close();
         frames.clear();
         element.removeEventListener('timeupdate', onTimeUpdate);

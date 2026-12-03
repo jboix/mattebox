@@ -139,9 +139,10 @@ export async function createBufferAndWait(stack: Stack, sbId: string, type: stri
  * A one-segment fMP4 HLS presentation served from memory over the committed
  * fixture segments. `fetchImpl` answers the two playlists at `origin` and
  * passes everything else to the network, so an engine can load and play
- * without the generated E2E corpus.
+ * without the generated E2E corpus. With `iframes`, the body of an I-frame
+ * playlist, the multivariant playlist also lists an I-frame stream.
  */
-export function inMemoryHls(profile: VideoProfile, origin: string) {
+export function inMemoryHls(profile: VideoProfile, origin: string, iframes?: string) {
   const segment = (name: string) =>
     new URL(`../../fixtures/segments/${name}`, import.meta.url).href;
   const codecs = /codecs="([^"]+)"/.exec(profile.type)?.[1] ?? 'avc1.42E01E';
@@ -150,7 +151,11 @@ export function inMemoryHls(profile: VideoProfile, origin: string) {
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-STREAM-INF:BANDWIDTH=500000,CODECS="${codecs}",RESOLUTION=320x180
 media.m3u8
-`;
+${
+  iframes === undefined
+    ? ''
+    : `#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=50000,CODECS="${codecs}",RESOLUTION=320x180,URI="iframes.m3u8"\n`
+}`;
   const media = `#EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-TARGETDURATION:4
@@ -173,6 +178,7 @@ ${segment(profile.seg)}
     fetchImpl(url: string, init: RequestInit): Promise<Response> {
       if (url === `${origin}/master.m3u8`) return playlist(master);
       if (url === `${origin}/media.m3u8`) return playlist(media);
+      if (url === `${origin}/iframes.m3u8` && iframes !== undefined) return playlist(iframes);
       return fetch(url, init);
     },
   };

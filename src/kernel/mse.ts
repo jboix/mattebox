@@ -581,7 +581,9 @@ export function createMseController(options: MseControllerOptions): MseControlle
     runner.register('resetSource', () => {
       // UNLOAD: the source and its buffers go, and the element gets a fresh
       // MediaSource so the next load starts from nothing, on a reset
-      // element (currentTime 0, no ranges).
+      // element (currentTime 0, no ranges). A failed I-frame track takes
+      // the same way out of the element's error state, which no buffer
+      // operation leaves.
       const el = element;
       if (el === null) return undefined;
       const held = attachOptions;

@@ -253,6 +253,12 @@ export interface KernelState {
      * is active, for a scan or a scrub. The quality API keeps describing it.
      */
     readonly behindTrick?: TrackId;
+    /**
+     * Set when a failure ended the I-frame track while it stood in for the
+     * video track. The kernel went back to the track behind it, and refuses
+     * the I-frame track until the source changes.
+     */
+    readonly trickFailed?: true;
   };
   readonly quality: QualityState;
   readonly stats: StatsState;

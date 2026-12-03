@@ -323,7 +323,9 @@ export function mattebox(options: MatteboxOptions): Mattebox {
   // reload: a rebuilt pipeline restarts playback visibly, which is worse
   // than an honest error. In-place recovery (nudges, gap jumps, flushes,
   // skips, rendition exclusion) is the recovery stage's job and happens
-  // before the decoder ever fails.
+  // before the decoder ever fails. One case goes on: an error while an
+  // I-frame track shows. The reducer then rebuilds the media source on the
+  // normal stream and reports the error as not fatal.
   const MEDIA_ERR = [
     '',
     'MEDIA_ERR_ABORTED',

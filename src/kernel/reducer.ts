@@ -624,6 +624,10 @@ function reduceCommand(
       if (isUndecodable(state, track)) {
         return reject(state, msg.type, `undecodable track: ${msg.trackId}`);
       }
+      // An I-frame track that failed once on this source would fail again.
+      if (isTrick(track) && state.tracks.trickFailed === true) {
+        return reject(state, msg.type, `failed trick track: ${msg.trackId}`);
+      }
       const previous = state.tracks.active.get(track.contentType);
       const active = new Map(state.tracks.active);
       active.set(track.contentType, track.id);
@@ -1032,6 +1036,86 @@ function behindTrick(
   if (!isTrick(track)) return rest;
   if (previous !== null && !isTrick(previous)) return { ...rest, behindTrick: previous.id };
   return tracks;
+}
+
+/**
+ * A failure that would end playback while an I-frame track stands in for
+ * the video track ends the I-frame track instead. `state` is the state
+ * before the failing message and `failed` what its reduction emitted. The
+ * element may be in its error state, which no buffer operation leaves, so
+ * the media source is replaced: every buffer goes, the track behind the
+ * I-frame track returns, and scheduling starts again at the playhead. The
+ * error is reported as it was, except that it is not fatal and names the
+ * I-frame track. Null when no track is left to return to: the failure
+ * stays fatal.
+ */
+function leaveFailedTrick(
+  state: KernelState,
+  failed: readonly Effect[],
+  hooks: ReducerHooks,
+  cfg: KernelConfig,
+): Reduction | null {
+  const behind = state.tracks.behindTrick;
+  const trick = state.tracks.active.get('video');
+  const presentation = state.presentation;
+  if (behind === undefined || presentation === null || findTrack(presentation, behind) === null) {
+    return null;
+  }
+  const [stopped, aborts] = abortInflight(state);
+  // The kernel's own position: WebKit's element reads its duration once the
+  // media source ended with a decode error.
+  const to = state.playback.currentTime;
+  const active = new Map(state.tracks.active).set('video', behind);
+  const { behindTrick: _behind, ...tracks } = state.tracks;
+  const rebuilt: KernelState = {
+    ...stopped,
+    lifecycle: { phase: state.lifecycle.phase === 'ended' ? 'ready' : state.lifecycle.phase },
+    buffers: new Map(),
+    bufferErrors: new Map(),
+    // A new SourceBuffer starts at offset zero; the settled epochs stay.
+    timeline: { ...state.timeline, periodOffsets: new Map() },
+    scheduling: clearRepeat(withPendingInit(stopped.scheduling, undefined)),
+    tracks: { ...tracks, active, trickFailed: true },
+    quality: { ...bumped(state.quality), appendLog: [] },
+    playback: { ...state.playback, currentTime: to, seeking: false },
+  };
+  const effects: Effect[] = [...aborts];
+  for (const effect of failed) {
+    if (effect.kind !== 'emit') continue;
+    effects.push(
+      effect.event === 'error'
+        ? {
+            ...effect,
+            payload: {
+              ...(effect.payload as { readonly [key: string]: Serializable }),
+              fatal: false,
+              recoverable: true,
+              trackId: trick,
+            },
+          }
+        : effect,
+    );
+  }
+  effects.push({ kind: 'resetSource' });
+  // The new media source knows nothing of the presentation's length.
+  if (!presentation.isLive && presentation.duration !== undefined) {
+    effects.push({ kind: 'setDuration', seconds: presentation.duration });
+  } else if (state.live !== null) {
+    if (presentation.duration === undefined) {
+      effects.push({ kind: 'setDuration', seconds: Number.POSITIVE_INFINITY });
+    }
+    effects.push({
+      kind: 'setLiveSeekableRange',
+      start: state.live.span.start,
+      end: state.live.span.end,
+    });
+  }
+  effects.push(
+    { kind: 'seekElement', to },
+    { kind: 'emit', event: 'tracks:selected', payload: { contentType: 'video', trackId: behind } },
+  );
+  const [driven, driveEffects] = driveScheduling(rebuilt, hooks, cfg);
+  return [driven, [...effects, ...driveEffects]];
 }
 
 /**
@@ -1523,6 +1607,43 @@ function reduceFact(
           },
         );
       }
+      // An I-frame track is an accessory: when one of its ranges or its
+      // playlist fails after the transport's retries, the track behind it
+      // returns. Retrying would hold a scrub on a frame that never comes.
+      const behind = state.tracks.behindTrick;
+      const failedSite =
+        msg.renditionId === undefined ? null : findRendition(state.presentation, msg.renditionId);
+      if (behind !== undefined && failedSite !== null && isTrick(failedSite.track)) {
+        const [left, leftEffects] = reduceCommand(
+          { ...state, scheduling: { ...state.scheduling, inflight } },
+          { type: 'SELECT_TRACK', trackId: behind, apply: 'now' },
+          cfg,
+          hooks,
+        );
+        if (left.tracks.active.get('video') === behind) {
+          return [
+            { ...left, tracks: { ...left.tracks, trickFailed: true } },
+            [
+              {
+                kind: 'emit',
+                event: 'error',
+                payload: {
+                  category: msg.error.category,
+                  code: msg.error.code,
+                  fatal: false,
+                  recoverable: true,
+                  trackId: failedSite.track.id,
+                  seq: msg.seq,
+                  status: msg.status ?? null,
+                },
+              },
+              ...leftEffects,
+              // Nothing else drives a paused element with an empty buffer.
+              tickAfter('kernel:retry', 0),
+            ],
+          ];
+        }
+      }
       // A cue pipeline degrades, never kills playback: subtitles stop,
       // video continues. The span counts as covered so the scheduler moves
       // on instead of hammering the same missing segment.
@@ -1677,7 +1798,17 @@ function reduceFact(
       // next append. The failed segment is fetched again, and the breaker
       // above counts it.
       let buffers = forgetAppended(state.buffers, msg.sbId);
-      const fatal = msg.error.fatal || count >= cfg.bufferErrorLimit;
+      // A refused append ends the media source with a decode error (W3C
+      // Media Source Extensions, append error algorithm), and the element's
+      // own error follows. While an I-frame track shows, the first refusal
+      // ends that track. A scrub that ended before the element's error
+      // arrived would leave that error to the normal stream, where it is
+      // fatal.
+      const trickAppend =
+        state.tracks.behindTrick !== undefined &&
+        msg.sbId === sbIdFor('video') &&
+        msg.error.code === 'MEDIA_APPEND_FAILED';
+      const fatal = msg.error.fatal || count >= cfg.bufferErrorLimit || trickAppend;
       const phase = fatal ? 'error' : state.lifecycle.phase;
       // A transform that threw never reached the buffer, so no updateend
       // reports for that append: this fact does. Without it the track waits
@@ -1701,7 +1832,7 @@ function reduceFact(
             fatal,
             recoverable: msg.error.recoverable,
             sbId: msg.sbId,
-            ...(fatal && !msg.error.fatal ? { consecutiveFailures: count } : {}),
+            ...(fatal && !msg.error.fatal && !trickAppend ? { consecutiveFailures: count } : {}),
             // What the buffer layer knew: the failed operation, and for an
             // append the declared and probed types when they differ.
             ...(msg.error.context !== undefined
@@ -2313,6 +2444,13 @@ export function createReducer(
     let [next, effects] = isCommand(msg)
       ? reduceCommand(state, msg, cfg, hooks)
       : reduceFact(state, msg, cfg, hooks);
+    // Whatever just ended playback did so while an I-frame track was
+    // showing: a scan or a scrub. That is the I-frame track's failure, and
+    // the stream behind it gets to play on without it.
+    if (next.lifecycle.phase === 'error' && state.lifecycle.phase !== 'error') {
+      const left = leaveFailedTrick(state, effects, hooks, cfg);
+      if (left !== null) [next, effects] = left;
+    }
     // A rejected command stops here. Acceptance is decided once, in the
     // kernel branch; a slice that saw the refused command would act on an
     // intent the kernel did not, and every slice would have to read the
