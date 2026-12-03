@@ -40,7 +40,13 @@ jobs:
       - name: Update npm (trusted publishing needs npm 11.5.1 or later)
         run: npm install -g npm@^11.5.1
 
+      # HUSKY=0 keeps the `prepare` script from installing the git hooks.
+      # With the hooks installed, the push by @semantic-release/git runs
+      # pre-push, which runs `pnpm run verify` a second time, and a failure
+      # there refuses the release push. The verify step below is the gate.
       - name: Install dependencies
+        env:
+          HUSKY: '0'
         run: pnpm install --frozen-lockfile
 
       - name: Install browsers

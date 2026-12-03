@@ -414,6 +414,42 @@ button:disabled {
   opacity: 0.5;
   cursor: default;
 }
+.tabs button {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-bottom: -1px;
+  transition: color 0.12s;
+}
+.chart-tabs button {
+  border: none;
+  background: transparent;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.stream-list button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
 input,
 select,
 textarea {
@@ -424,6 +460,23 @@ textarea {
   padding: 8px 11px;
   font-size: 13.5px;
   font-family: inherit;
+}
+select {
+  cursor: pointer;
+  /* Chrome draws the native chevron flush against the border. Own it: no
+     native arrow, a small chevron inset from the right, room reserved. */
+  appearance: none;
+  padding-right: 32px;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 input:focus,
 select:focus,
@@ -440,15 +493,12 @@ textarea:focus {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 20%, transparent);
   }
 }
-select {
-  cursor: pointer;
-  /* Chrome draws the native chevron flush against the border. Own it: no
-     native arrow, a small chevron inset from the right, room reserved. */
-  appearance: none;
-  padding-right: 32px;
-  background-image: var(--select-chevron);
-  background-repeat: no-repeat;
-  background-position: right 12px center;
+
+/* ---- thumbnails preview ------------------------------------------------ */
+.thumb-controls input[type="range"] {
+  width: 100%;
+  padding: 0;
+  accent-color: var(--accent);
 }
 
 /* ---- transport bar: time you can read, under the video ------------------ */
@@ -780,13 +830,6 @@ select {
   display: none;
 }
 
-textarea {
-  width: 100%;
-  resize: vertical;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  line-height: 1.45;
-}
 .row {
   display: flex;
   gap: 8px;
@@ -845,18 +888,6 @@ input[type="checkbox"] {
   flex-wrap: wrap;
   align-items: stretch;
   border-bottom: 1px solid var(--line);
-}
-.tabs button {
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 10px 14px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--muted);
-  margin-bottom: -1px;
-  transition: color 0.12s;
 }
 .tabs button:hover {
   color: var(--ink);
@@ -1335,14 +1366,6 @@ input[type="checkbox"] {
   border-radius: 999px;
   padding: 3px;
 }
-.chart-tabs button {
-  border: none;
-  background: transparent;
-  border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 13px;
-  color: var(--muted);
-}
 .chart-tabs button:hover {
   color: var(--ink);
   background: transparent;
@@ -1632,13 +1655,6 @@ canvas.chart {
   font-size: 11.5px;
 }
 
-/* ---- thumbnails preview ------------------------------------------------ */
-.thumb-controls input[type="range"] {
-  width: 100%;
-  padding: 0;
-  accent-color: var(--accent);
-}
-
 /* ---- demo streams by topic --------------------------------------------- */
 .stream-topics {
   display: grid;
@@ -1690,22 +1706,6 @@ canvas.chart {
   margin: 0;
   padding: 0 6px 6px;
   list-style: none;
-}
-.stream-list button {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  width: 100%;
-  padding: 7px 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
 }
 .stream-list button:hover {
   background: var(--hover);

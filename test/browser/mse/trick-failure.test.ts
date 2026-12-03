@@ -125,6 +125,8 @@ async function start(playlist: string, hold?: Promise<void>) {
   engine.load(source.url);
   void el.play().catch(() => undefined);
   const video = () => engine.stats.snapshot().tracks.active.get('video');
+  /** The playhead the kernel holds. A rebuild returns to it. */
+  const position = () => engine.stats.snapshot().playback.currentTime;
   /** What the element and the kernel hold, for the message of a wait that timed out. */
   const held = (): string => {
     const state = engine.stats.snapshot();
@@ -156,9 +158,10 @@ async function start(playlist: string, hold?: Promise<void>) {
     trick,
     reports,
     video,
+    position,
     failed: () => engine.stats.snapshot().tracks.trickFailed === true,
     /** The kernel holds `time` as the playhead: it followed the element's seek. */
-    follows: (time: number) => Math.abs(engine.stats.snapshot().playback.currentTime - time) < 0.01,
+    follows: (time: number) => Math.abs(position() - time) < 0.01,
     /** How often the media source was replaced. */
     rebuilds: () =>
       engine.stats
@@ -234,6 +237,35 @@ function trickAppended({ engine }: Session): boolean {
   );
 }
 
+/**
+ * The scrub's seek to `time`, as the kernel heard it from the element. Null
+ * until the element's last seek is that one, and when the engine sought the
+ * element again after it. `endedAt` is the time the element reported when
+ * the seek ended, and is absent while the seek is in flight.
+ *
+ * The element decides where a seek ends. Playwright's WebKit for Linux reads
+ * a later time than the one asked when a paused seek ends on data appended
+ * after the buffer was flushed: the time asked plus the time played before
+ * the pause. The switch to the I-frame track is such a flush.
+ */
+function scrubSeek({ engine }: Session, time: number): { readonly endedAt?: number } | null {
+  const trace = engine.stats.trace();
+  let asked = -1;
+  trace.forEach(({ msg }, index) => {
+    if (msg.type === 'SEEKING') asked = index;
+  });
+  const seeking = trace[asked]?.msg;
+  if (seeking?.type !== 'SEEKING' || Math.abs(seeking.to - time) >= 0.01) return null;
+  const since = trace.slice(asked + 1);
+  if (since.some(({ effects }) => effects.some((effect) => effect.kind === 'seekElement'))) {
+    return null;
+  }
+  for (const { msg } of since) {
+    if (msg.type === 'SEEKED') return { endedAt: msg.at };
+  }
+  return {};
+}
+
 /** The drag in progress ends at `time`, and playback goes on from there. */
 async function endScrubAt({ el, engine, trick, until }: Session, time: number): Promise<void> {
   expect(trick.scrubbing).toBe(true);
@@ -253,16 +285,25 @@ describe('an I-frame track that fails while it shows', () => {
     'a decode error during a scrub rebuilds the source where the scrub was',
     async () => {
       const session = await start(iframes(videoInit(), videoSegment()));
-      const { el, trick, reports, video, failed, follows, rebuilds, stop, until } = session;
+      const { el, trick, reports, video, position, failed, rebuilds, stop, until } = session;
       expect(trick.available).toBe(true);
       trick.scrubStart();
       expect(video()).toBe('video-trick');
       trick.scrubTo(0.8);
-      // The I-frame track works: its fitted fragment is in the buffer. The
-      // kernel follows the scrub, and rebuilds at the position it holds.
-      await until(() => trickAppended(session) && follows(0.8), 'the I-frame fragment at 0.8');
+      // The I-frame track works: its fitted fragment is in the buffer, and
+      // the kernel heard of the seek to 0.8. Both stay true once they are,
+      // so the wait does not depend on when the element ends the seek.
+      await until(
+        () => trickAppended(session) && scrubSeek(session, 0.8) !== null,
+        'the I-frame fragment and the seek to 0.8',
+      );
       expect(video()).toBe('video-trick');
       expect(reports).toEqual([]);
+      // The kernel holds the scrub's position: 0.8 while the seek is in
+      // flight, then the time at which the element ended it. The rebuild
+      // has to return to that position.
+      const at = position();
+      expect(at).toBeCloseTo(scrubSeek(session, 0.8)?.endedAt ?? 0.8, 2);
 
       // The element gives up, as it does when a decoder refuses a frame.
       el.dispatchEvent(new Event('error'));
@@ -279,7 +320,7 @@ describe('an I-frame track that fails while it shows', () => {
       ]);
       expect(rebuilds()).toBe(1);
       // The new media source shows the normal stream at the same position.
-      await shows(session, 0.8);
+      await shows(session, at);
       expect(el.paused).toBe(true);
 
       await endScrubAt(session, 1);
