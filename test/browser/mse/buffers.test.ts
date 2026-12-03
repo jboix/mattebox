@@ -80,6 +80,59 @@ describe.runIf(profile !== null)('source buffers', () => {
     stack.controller.detach();
   });
 
+  it('a buffer requested again before sourceopen is handled opens after the duration applies', async () => {
+    // A media source reads open before its sourceopen event is dispatched.
+    // A rebuild can receive its init segment in that gap, with a second
+    // request for the buffer. Opened there, the buffer takes the init
+    // segment before the duration applies: the element has an unknown
+    // duration and nothing seekable at its metadata, and drops the seek to
+    // the start position.
+    const init = await fixture(profile.init);
+    const seg = await fixture(profile.seg);
+    const stack = createStack({ preferManaged: false });
+    const create: Effect = { kind: 'createSourceBuffer', sbId: 'sb:video', codecs: profile.type };
+    const Native = globalThis.MediaSource;
+    let durationAtOpen: number | null = null;
+    // This listener is added before the controller's, so it runs in the
+    // gap: the source is open and the controller has not handled sourceopen.
+    class OpenBeforeTheController extends Native {
+      constructor() {
+        super();
+        this.addEventListener(
+          'sourceopen',
+          () => stack.runner.run([{ kind: 'append', sbId: 'sb:video', data: init }, create]),
+          { once: true },
+        );
+      }
+      override addSourceBuffer(type: string): SourceBuffer {
+        durationAtOpen = this.duration;
+        return super.addSourceBuffer(type);
+      }
+    }
+    globalThis.MediaSource = OpenBeforeTheController;
+    try {
+      stack.controller.attach(stack.el);
+    } finally {
+      globalThis.MediaSource = Native;
+    }
+    stack.runner.run([create, { kind: 'setDuration', seconds: 4 }]);
+    // Before the metadata, a position is where playback starts (HTML,
+    // default playback start position).
+    stack.el.currentTime = 0.8;
+
+    await waitFor(() => stack.hasFact('SOURCEBUFFER_CREATED'), 'the buffer');
+    stack.runner.run([{ kind: 'append', sbId: 'sb:video', data: seg }]);
+    await waitFor(
+      () => !stack.el.seeking && stack.el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+      'a picture',
+    );
+    expect(stack.facts('SOURCEBUFFER_CREATED')).toHaveLength(1);
+    expect(stack.facts('SOURCEBUFFER_ERROR')).toHaveLength(0);
+    expect(durationAtOpen).toBe(4);
+    expect(stack.el.currentTime).toBe(0.8);
+    stack.controller.detach();
+  });
+
   it('a codec-less buffer waits for its first segment and opens with the probed type', async () => {
     const stack = createStack({ inferType: () => profile.type });
     await attachAndOpen(stack);
@@ -94,6 +147,27 @@ describe.runIf(profile !== null)('source buffers', () => {
     await waitFor(() => stack.hasFact('SOURCEBUFFER_CREATED'), 'deferred buffer');
     const created = stack.facts('SOURCEBUFFER_CREATED')[0];
     expect(created).toMatchObject({ sbId: 'sb:video', codecs: profile.type });
+    stack.controller.detach();
+  });
+
+  it('a codec-less buffer takes the bytes that arrived before sourceopen', async () => {
+    // The request and the bytes both wait for sourceopen. The held bytes
+    // are the buffer's first segment: they open it with the probed type.
+    const init = await fixture(profile.init);
+    const seg = await fixture(profile.seg);
+    const stack = createStack({ inferType: () => profile.type });
+    stack.controller.attach(stack.el);
+    expect(stack.controller.readyState()).toBe('closed');
+    stack.runner.run([
+      { kind: 'createSourceBuffer', sbId: 'sb:video', codecs: 'video/mp4' },
+      { kind: 'append', sbId: 'sb:video', data: init },
+      { kind: 'append', sbId: 'sb:video', data: seg },
+    ]);
+    await waitFor(() => stack.el.buffered.length > 0, 'the held bytes appended');
+    expect(stack.facts('SOURCEBUFFER_CREATED')).toEqual([
+      expect.objectContaining({ sbId: 'sb:video', codecs: profile.type }),
+    ]);
+    expect(stack.facts('SOURCEBUFFER_ERROR')).toHaveLength(0);
     stack.controller.detach();
   });
 

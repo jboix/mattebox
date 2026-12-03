@@ -539,8 +539,12 @@ export function createMseController(options: MseControllerOptions): MseControlle
   function registerHandlers(runner: EffectRunner): void {
     createSourceBuffer = (effect) => {
       const ms = mediaSource;
-      if (ms !== null && !opened && ms.readyState === 'closed') {
-        // Attached, sourceopen still pending: the request waits for it.
+      if (ms !== null && !opened) {
+        // Attached, sourceopen not handled yet: the request waits for it.
+        // The source reads open before the event is dispatched. A buffer
+        // opened in that gap takes its init segment before the duration
+        // applies. The element then has an unknown duration and nothing
+        // seekable at its metadata, and drops the seek to a start position.
         pendingCreates.push(effect);
         return;
       }
@@ -568,6 +572,10 @@ export function createMseController(options: MseControllerOptions): MseControlle
         // Chrome refuses a bare `video/mp4`; the first segment says what
         // it holds. The buffer opens on that append, typed from the bytes.
         deferred.set(effect.sbId, effect.codecs);
+        // Bytes held while the source opened are that first segment.
+        const held = heldAppends.get(effect.sbId);
+        heldAppends.delete(effect.sbId);
+        for (const data of held ?? []) enqueueAppend(effect.sbId, data);
         return;
       }
       open(effect.sbId, effect.codecs);
