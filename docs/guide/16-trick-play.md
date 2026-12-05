@@ -70,9 +70,18 @@ the pointer. Call these from your seek bar's pointer events.
 | Member            | Meaning                                                                  |
 | ----------------- | ------------------------------------------------------------------------ |
 | `scrubStart()`    | Switches to the I-frame track and pauses                                 |
-| `scrubTo(time)`   | Shows the key frame at `time`; only the latest time waits for a seek     |
+| `scrubTo(time)`   | Shows the key frame at `time`; one seek runs at a time                   |
 | `scrubEnd(time?)` | Seeks to `time`, returns to the normal stream, resumes if it was playing |
 | `scrubbing`       | True between `scrubStart` and `scrubEnd`                                 |
+
+Call `scrubTo` on every pointer move. The stage decides when to seek.
+
+- One seek runs at a time, so each seek reaches its frame.
+- A call during a seek keeps its time. The newest time kept is sought when
+  the seek ends.
+- A seek that has not ended after 500 ms gives way to the newest time.
+- A call with the time the scrub is at, or is seeking to, seeks nothing.
+- `scrubEnd` without a time ends at the time of the last `scrubTo` call.
 
 `scrubStart` throws while `available` is false. Seek as the pointer moves
 then, as usual. When the I-frame track fails during a scrub, the scrub goes

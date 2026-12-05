@@ -320,18 +320,28 @@ describe('hls-cmaf fetches the media playlists the selection needs', () => {
 });
 
 describe('a live rendition loaded for the first time mid-stream', () => {
-  it('joins the running timeline through a sibling in its track', () => {
-    const window = (sequence: number, start: number): Segment[] =>
-      [0, 1, 2, 3, 4].map((i) => ({
-        seq: sequence + i,
-        start: start + i * 4,
-        duration: 4,
-        url: `${BASE}low-${sequence + i}.m4s`,
-      }));
-    const presentation: Presentation = {
+  const window = (sequence: number, start: number): Segment[] =>
+    [0, 1, 2, 3, 4].map((i) => ({
+      seq: sequence + i,
+      start: start + i * 4,
+      duration: 4,
+      url: `${BASE}low-${sequence + i}.m4s`,
+    }));
+
+  /** A live presentation 400 s into its session: one loaded video rendition, and tracks with none. */
+  function running(dateAnchor?: { wallClock: number; presentationTime: number }): Presentation {
+    const empty = (id: string) => ({
+      id,
+      bitrate: 2,
+      codecs: null,
+      mimeType: 'video/mp4',
+      segments: [],
+    });
+    return {
       id: `${BASE}master.m3u8`,
       isLive: true,
       couplings: [],
+      ...(dateAnchor !== undefined ? { live: { dateAnchor } } : {}),
       periods: [
         {
           id: 'p0',
@@ -348,22 +358,202 @@ describe('a live rendition loaded for the first time mid-stream', () => {
                   bitrate: 1,
                   codecs: null,
                   mimeType: 'video/mp4',
+                  playlistUrl: `${BASE}low.m3u8`,
                   segments: window(100, 400),
                 },
-                { id: 'high', bitrate: 2, codecs: null, mimeType: 'video/mp4', segments: [] },
+                empty('high'),
               ],
+            },
+            {
+              id: 'video-trick',
+              contentType: 'video',
+              mimeType: 'video/mp4',
+              role: 'trick',
+              protection: null,
+              renditions: [empty('iframes')],
             },
           ],
         },
       ],
     };
-    const lines = ['#EXTM3U', '#EXT-X-TARGETDURATION:4', '#EXT-X-MEDIA-SEQUENCE:102'];
-    for (let i = 0; i < 5; i += 1) lines.push('#EXTINF:4.000,', `high-${102 + i}.m4s`);
-    const playlist = parseMediaPlaylist(lines.join('\n'), `${BASE}high.m3u8`).playlist;
+  }
+
+  /** A live playlist of `count` segments of `duration` seconds from `sequence`, dated or not. */
+  function live(sequence: number, count: number, duration: number, date?: string) {
+    const lines = ['#EXTM3U', '#EXT-X-TARGETDURATION:4', `#EXT-X-MEDIA-SEQUENCE:${sequence}`];
+    if (date !== undefined) lines.push(`#EXT-X-PROGRAM-DATE-TIME:${date}`);
+    for (let i = 0; i < count; i += 1) lines.push(`#EXTINF:${duration},`, `s-${sequence + i}.m4s`);
+    const playlist = parseMediaPlaylist(lines.join('\n'), `${BASE}s.m3u8`).playlist;
     if (playlist === null) throw new Error('playlist did not parse');
-    const refresh = refreshFor(presentation, 'high', playlist);
+    return playlist;
+  }
+
+  it('joins the running timeline through a sibling in its track', () => {
+    const refresh = refreshFor(running(), 'high', live(102, 5, 4));
     // Sequence 102 starts at 408 on the low rendition's timeline.
     expect(refresh?.segments[0]).toMatchObject({ seq: 102, start: 408 });
+  });
+
+  it('alone in its track, joins by the program date, whatever its sequence numbers', () => {
+    // The timeline holds 12:00:00 at 400 s. Two I-frames per segment, counted
+    // on their own, the first dated 8 s later.
+    const dated = running({
+      wallClock: Date.parse('2026-01-01T12:00:00Z') / 1000,
+      presentationTime: 400,
+    });
+    const refresh = refreshFor(dated, 'iframes', live(7000, 8, 2, '2026-01-01T12:00:08.000Z'));
+    expect(refresh?.segments[0]).toMatchObject({ seq: 7000, start: 408 });
+    expect(refresh?.segments[7]).toMatchObject({ seq: 7007, start: 422 });
+    // The date it reports is on the same timeline.
+    expect(refresh?.dateAnchor).toEqual({
+      wallClock: Date.parse('2026-01-01T12:00:08Z') / 1000,
+      presentationTime: 408,
+    });
+  });
+
+  it('alone in its track and undated, joins by a sequence number another track shares', () => {
+    const refresh = refreshFor(running(), 'iframes', live(102, 5, 4));
+    expect(refresh?.segments[0]).toMatchObject({ seq: 102, start: 408 });
+  });
+
+  it('an equal sequence number for a segment of another duration is not a shared one', () => {
+    // Two I-frames per segment: number 102 is not the video's 102. With no
+    // date either, the window starts where the loaded one starts.
+    const refresh = refreshFor(running(), 'iframes', live(102, 10, 2));
+    expect(refresh?.segments[0]).toMatchObject({ seq: 102, start: 400 });
+  });
+
+  it('never starts before the timeline does', () => {
+    // Dated a minute before the first loaded window began.
+    const dated = running({
+      wallClock: Date.parse('2026-01-01T12:00:00Z') / 1000,
+      presentationTime: 20,
+    });
+    const refresh = refreshFor(dated, 'iframes', live(7000, 8, 2, '2026-01-01T11:59:00.000Z'));
+    expect(refresh?.segments[0]).toMatchObject({ seq: 7000, start: 0 });
+  });
+
+  it('the first playlist of the session starts at zero', () => {
+    const fresh = running();
+    const tracks = fresh.periods[0]?.tracks ?? [];
+    const alone: Presentation = {
+      ...fresh,
+      periods: [{ id: 'p0', start: 0, tracks: tracks.slice(1) }],
+    };
+    const refresh = refreshFor(alone, 'iframes', live(102, 5, 4, '2026-01-01T12:00:00.000Z'));
+    expect(refresh?.segments[0]).toMatchObject({ seq: 102, start: 0 });
+  });
+
+  describe('through the adapters', () => {
+    const LIVE = 'https://live.example/';
+    const DAY = Date.parse('2026-01-01T12:00:00Z');
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="French",LANGUAGE="fr",DEFAULT=YES,URI="fr.m3u8"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="German",LANGUAGE="de",URI="de.m3u8"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aud"',
+      'video.m3u8',
+      '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,CODECS="avc1.4d401f",RESOLUTION=480x270,URI="iframes.m3u8"',
+    ].join('\n');
+
+    /** The window of ten 6 s segments that begins `slid` segments after the stream's first. */
+    function sliding(slid: number, dated: boolean, sequence = 500): string {
+      const lines = [
+        '#EXTM3U',
+        '#EXT-X-TARGETDURATION:6',
+        `#EXT-X-MEDIA-SEQUENCE:${sequence + slid}`,
+        '#EXT-X-MAP:URI="init.mp4"',
+      ];
+      if (dated) {
+        lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(DAY + slid * 6000).toISOString()}`);
+      }
+      for (let i = 0; i < 10; i += 1) lines.push('#EXTINF:6.0,', `s-${sequence + slid + i}.m4s`);
+      return lines.join('\n');
+    }
+
+    /** A session whose window slid 7 segments (42 s) since it loaded. */
+    function session(dated: boolean) {
+      const reduce = compose(hlsCmaf, hlsLive);
+      let state = initialState();
+      [state] = reduce(state, { type: 'ATTACH', element: {} as HTMLMediaElement });
+      [state] = reduce(state, { type: 'LOAD', url: `${LIVE}master.m3u8` });
+      const token = [...state.scheduling.inflight.keys()][0] as string;
+      let settled = settle(reduce, ...reduce(state, loaded('manifest', bytes(master), token)));
+      for (const fetch of fetches(settled.effects, 'hls:pl:')) {
+        settled = settle(
+          reduce,
+          ...reduce(settled.state, loaded(fetch.token, bytes(sliding(0, dated)))),
+        );
+      }
+      const [ticked, fx] = reduce(settled.state, { type: 'TICK', token: 'hls-live:reload' });
+      settled = { state: ticked, effects: [...fx] };
+      for (const fetch of fetches(fx, 'hls:live:refresh:')) {
+        settled = settle(
+          reduce,
+          ...reduce(settled.state, loaded(fetch.token, bytes(sliding(7, dated)))),
+        );
+      }
+      return { reduce, state: settled.state };
+    }
+
+    /** Answers the one playlist `effects` ask for with `body`. */
+    function answer(reduce: Reduce, state: KernelState, effects: readonly Effect[], body: string) {
+      const asked = fetches(effects, 'hls:pl:');
+      expect(asked).toHaveLength(1);
+      return settle(reduce, ...reduce(state, loaded((asked[0] as Fetch).token, bytes(body)))).state;
+    }
+
+    for (const dated of [true, false]) {
+      const by = dated ? 'program date' : 'shared sequence numbers';
+
+      it(`an I-frame playlist selected 42 s in is on the video timeline, by ${by}`, () => {
+        const { reduce, state } = session(dated);
+        expect(segmentsOf(state, 'v-1000000')[0]).toMatchObject({ seq: 507, start: 42 });
+        expect(state.live?.span).toEqual({ start: 42, end: 102 });
+        const [asked, fx] = reduce(state, {
+          type: 'SELECT_TRACK',
+          trackId: 'video-trick',
+          apply: 'now',
+        });
+        // The I-frame playlist counts its own numbers when it is dated.
+        const own = dated ? 90_000 : 500;
+        let next = answer(reduce, asked, fx, sliding(7, dated, own));
+        expect(segmentsOf(next, 't-480x270')[0]).toMatchObject({ seq: own + 7, start: 42 });
+        // The playlist showing drives the live window, which stays where it was.
+        expect(next.live?.span).toEqual({ start: 42, end: 102 });
+
+        // The next reload slides it one segment, and it stays aligned.
+        const [ticked, tickFx] = reduce(next, { type: 'TICK', token: 'hls-live:reload' });
+        const reloads = fetches(tickFx, 'hls:live:refresh:').map((f) => f.token);
+        expect(reloads).toContain('hls:live:refresh:t-480x270');
+        next = settle(
+          reduce,
+          ...reduce(ticked, loaded('hls:live:refresh:t-480x270', bytes(sliding(8, dated, own)))),
+        ).state;
+        expect(segmentsOf(next, 't-480x270')[0]).toMatchObject({ seq: own + 8, start: 48 });
+        expect(next.live?.span).toEqual({ start: 48, end: 108 });
+      });
+
+      it(`an I-frame playlist resolved 42 s in for a preview is on the video timeline, by ${by}`, () => {
+        const { reduce, state } = session(dated);
+        const [asked, fx] = reduce(state, { type: 'RESOLVE_RENDITION', renditionId: 't-480x270' });
+        const own = dated ? 90_000 : 500;
+        const next = answer(reduce, asked, fx, sliding(7, dated, own));
+        expect(segmentsOf(next, 't-480x270')[0]).toMatchObject({ seq: own + 7, start: 42 });
+      });
+
+      it(`an audio rendition selected 42 s in is on the video timeline, by ${by}`, () => {
+        const { reduce, state } = session(dated);
+        const german = state.presentation?.periods[0]?.tracks.find((t) => t.lang === 'de');
+        if (german === undefined) throw new Error('no German track');
+        const [asked, fx] = reduce(state, { type: 'SELECT_TRACK', trackId: german.id });
+        const next = answer(reduce, asked, fx, sliding(7, dated));
+        expect(segmentsOf(next, german.renditions[0]?.id ?? '')[0]).toMatchObject({
+          seq: 507,
+          start: 42,
+        });
+      });
+    }
   });
 });
 

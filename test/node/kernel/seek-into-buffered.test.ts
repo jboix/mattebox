@@ -109,3 +109,52 @@ describe('a seek that waits just before the buffered media', () => {
     expect(seeks(effects)).toEqual([]);
   });
 });
+
+describe('a seek that lands just before media the buffers already hold', () => {
+  /** The element reports a seek to `time`. No append is pending and nothing is in flight. */
+  function seekTo(time: number, video: TimeRangesSnapshot, audio: TimeRangesSnapshot) {
+    const state = seekingAt(0, video, audio, false);
+    const buffers = new Map(state.buffers);
+    buffers.set('sb:video', { codecs: 'avc1', ranges: video, pendingAppends: 0 });
+    return reduce(deepFreeze(structuredClone({ ...state, buffers })), {
+      type: 'SEEKING',
+      to: time,
+    });
+  }
+
+  it('moves into the media at once: no append is on its way to move it later', () => {
+    const [next, effects] = seekTo(3.8, [{ start: 4, end: 8 }], [{ start: 4.005, end: 8 }]);
+    expect(effects[0]).toEqual({ kind: 'seekElement', to: 4.005 + 0.05 });
+    expect(next.playback.currentTime).toBe(4.005 + 0.05);
+    expect(next.playback.seeking).toBe(true);
+  });
+
+  it('leaves the seek it made where it is', () => {
+    const [moved] = seekTo(3.8, [{ start: 4, end: 8 }], [{ start: 4, end: 8 }]);
+    const [, effects] = reduce(moved, { type: 'SEEKING', to: 4.05 });
+    expect(seeks(effects)).toEqual([]);
+  });
+
+  it('leaves a seek whose target the buffers hold', () => {
+    const [next, effects] = seekTo(4.2, [{ start: 4, end: 8 }], [{ start: 4, end: 8 }]);
+    expect(seeks(effects)).toEqual([]);
+    expect(next.playback.currentTime).toBe(4.2);
+  });
+
+  it('leaves a seek to a place a buffer has nothing near', () => {
+    const [, effects] = seekTo(3.8, [], [{ start: 4, end: 8 }]);
+    expect(seeks(effects)).toEqual([]);
+  });
+
+  it('loads the segment under the target when a buffer starts later than the gap the scheduler tolerates', () => {
+    // A seek to 3.757 with video buffered from 4.033 and audio from 3.785:
+    // the video is 0.276 s ahead. The same offsets as a seek to 191.757 on
+    // Apple's fMP4 example stream, where nothing loaded and the seek never ended.
+    const [next, effects] = seekTo(3.757, [{ start: 4.033, end: 8 }], [{ start: 3.785, end: 8 }]);
+    expect(seeks(effects)).toEqual([]);
+    expect(next.playback.currentTime).toBe(3.757);
+    expect(effects.flatMap((e) => (e.kind === 'fetch' ? [e.url] : []))).toEqual([
+      'https://cdn.example/v1/0.m4s',
+    ]);
+  });
+});

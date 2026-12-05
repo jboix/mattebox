@@ -366,3 +366,121 @@ describe('ending a VOD stream', () => {
     ).toBe(false);
   });
 });
+
+describe('the scheduling breaker', () => {
+  // Video segment 1 spans 4 to 8 in its playlist, and its media lands at 34
+  // to 38: an I-frame playlist the adapter placed 30 s off the video
+  // timeline did this. The buffer never shows a range in the segment's slot.
+  const offTimeline: Presentation = {
+    ...vodFixture,
+    periods: vodFixture.periods.map((period) => ({
+      ...period,
+      tracks: period.tracks.map((track) =>
+        track.id !== 'v'
+          ? track
+          : {
+              ...track,
+              renditions: track.renditions.map((rendition) => ({
+                ...rendition,
+                segments: [0, 1, 2].map((seq) => ({
+                  seq,
+                  start: seq * 4,
+                  duration: 4,
+                  url: `https://cdn.example/v1/${seq}.m4s`,
+                })),
+              })),
+            },
+      ),
+    })),
+  };
+  const landed = [{ start: 34, end: 38 }];
+
+  /** Paused at 4.2 with a 2 s buffer goal, as a scrub sets one. Nothing is buffered there or in flight. */
+  function scrubbing(): KernelState {
+    const { state } = ready(offTimeline);
+    return {
+      ...state,
+      playback: { ...state.playback, currentTime: 4.2 },
+      scheduling: { ...state.scheduling, inflight: new Map(), bufferGoal: 2 },
+      buffers: new Map([
+        ['sb:video', { codecs: 'avc1', ranges: [], pendingAppends: 0 }],
+        ['sb:audio', { codecs: 'mp4a', ranges: [{ start: 0, end: 40 }], pendingAppends: 0 }],
+      ]),
+    };
+  }
+
+  function step(state: KernelState, msg: Parameters<typeof reduce>[1]) {
+    return reduce(deepFreeze(structuredClone(state)), msg);
+  }
+
+  function fetchedVideo(fx: readonly Effect[]): string[] {
+    return fx.flatMap((e) => (e.kind === 'fetch' && e.url.includes('/v1/') ? [e.url] : []));
+  }
+
+  function errors(fx: readonly Effect[]): unknown[] {
+    return fx.flatMap((e) => (e.kind === 'emit' && e.event === 'error' ? [e.payload] : []));
+  }
+
+  /** The video request in flight loads and its append ends, leaving the buffer with `ranges`. */
+  function land(state: KernelState, ranges: typeof landed): [KernelState, readonly Effect[]] {
+    const request = [...state.scheduling.inflight.values()].find((r) => r.trackId === 'v');
+    if (request === undefined) throw new Error('no video request in flight');
+    const [loaded] = step(state, {
+      type: 'SEGMENT_LOADED',
+      trackId: 'v',
+      seq: request.seq,
+      token: request.token,
+      bytes: new ArrayBuffer(8),
+      rtt: 0,
+      size: 8,
+    });
+    const [next, fx] = step(loaded, { type: 'SOURCEBUFFER_UPDATEEND', sbId: 'sb:video', ranges });
+    return [next, fx];
+  }
+
+  it('does not count the refetch a seek caused: seeks to one place never end playback', () => {
+    let state = scrubbing();
+    // A pointer that trembles on one spot of a seek bar: the page writes
+    // the same currentTime again and again.
+    for (let seek = 0; seek < 20; seek += 1) {
+      const [sought, soughtFx] = step(state, { type: 'SEEKING', to: 4.2 });
+      expect(errors(soughtFx)).toEqual([]);
+      // The seek forgot what the buffer received, so the segment loads again.
+      expect(fetchedVideo(soughtFx)).toEqual(['https://cdn.example/v1/1.m4s']);
+      const [appended, appendedFx] = land(sought, landed);
+      expect(errors(appendedFx)).toEqual([]);
+      // Received and still no range in its slot: the scheduler moves past it.
+      expect(fetchedVideo(appendedFx)).toEqual([]);
+      state = appended;
+    }
+    expect(state.lifecycle.phase).toBe('ready');
+  });
+
+  it('still ends a loop that no seek caused', () => {
+    const error = {
+      category: 'network',
+      code: 'NETWORK_HTTP_STATUS',
+      fatal: false,
+      recoverable: true,
+    } as const;
+    let [state, fx] = step(scrubbing(), { type: 'SEEKING', to: 4.2 });
+    // The same segment fails and is retried, with no fact in between that
+    // could change the decision. The sixth identical decision is fatal.
+    for (let retry = 0; retry < 5; retry += 1) {
+      expect(errors(fx).filter((e) => (e as { fatal: boolean }).fatal)).toEqual([]);
+      expect(fetchedVideo(fx)).toEqual(['https://cdn.example/v1/1.m4s']);
+      [state] = step(state, {
+        type: 'SEGMENT_FAILED',
+        trackId: 'v',
+        seq: 1,
+        renditionId: 'v-1',
+        error,
+      });
+      [state, fx] = step(state, { type: 'TICK', token: 'kernel:retry' });
+    }
+    expect(errors(fx)).toEqual([
+      expect.objectContaining({ code: 'INTERNAL_ASSERTION', fatal: true }),
+    ]);
+    expect(state.lifecycle.phase).toBe('error');
+  });
+});

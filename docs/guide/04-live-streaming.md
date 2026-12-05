@@ -28,6 +28,16 @@ listed and then stops.
 Both refresh every active track, so audio and subtitles don't run dry while
 the video keeps going.
 
+An HLS playlist can load after playback started: an I-frame playlist at the
+first scrub, an audio language you select later. The engine places it on
+the timeline that already plays.
+
+- With `EXT-X-PROGRAM-DATE-TIME` in the playlists, the dates place it.
+- Without dates, a media sequence number that a loaded playlist of another
+  track shares places it.
+- Without either, it starts where the loaded window starts. That is right
+  to within one segment.
+
 `dash-live` reads the first `UTCTiming` element, as VHS does.
 
 | Scheme                    | Where the server time comes from                    |

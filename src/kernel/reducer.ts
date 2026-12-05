@@ -9,7 +9,14 @@
  */
 
 import type { MatteboxError } from '../types/error.js';
-import type { Presentation, Rendition, RenditionId, Track } from '../types/ir.js';
+import type {
+  Presentation,
+  Rendition,
+  RenditionId,
+  TimeRange,
+  TimeRangesSnapshot,
+  Track,
+} from '../types/ir.js';
 import type {
   AppendedSegment,
   BufferState,
@@ -61,8 +68,9 @@ export const DEFAULT_KERNEL_CONFIG: KernelConfig = {
   // Three strikes: enough to ride out one transient, few enough that a
   // structurally unplayable track halts before the loop burns the network.
   bufferErrorLimit: 3,
-  // Looser than the error breaker: flushes and seeks legitimately repeat a
-  // decision once or twice; six identical ones in a row never happen.
+  // Looser than the error breaker: a flush legitimately repeats a decision
+  // once or twice; six identical ones in a row never happen. A seek starts
+  // the count over.
   repeatFetchLimit: 5,
   backBufferSeconds: 30,
   bufferGoalSeconds: 30,
@@ -240,6 +248,36 @@ function lostSpans(
     if (range.end - cursor >= GAP_TOLERANCE) lost.push({ start: cursor, end: range.end });
   }
   return lost;
+}
+
+/**
+ * `reported` without the gaps between the spans of `known` that are wider
+ * than the gap tolerance. A browser merges two ranges of an I-frame track
+ * that lie one frame length apart, and a frame there lasts its whole slot:
+ * Firefox reports a slot that was never appended as buffered, and then
+ * does not end a seek into it. What lies outside `known` on either side
+ * stays, because media does not always land where its playlist says.
+ */
+function withoutUnreceived(
+  known: TimeRangesSnapshot,
+  reported: TimeRangesSnapshot,
+): TimeRangesSnapshot {
+  const spans = known.reduce<TimeRangesSnapshot>(mergeCoverage, []);
+  let ranges = reported;
+  for (let i = 1; i < spans.length; i += 1) {
+    const start = (spans[i - 1] as TimeRange).end;
+    const end = (spans[i] as TimeRange).start;
+    if (end - start < GAP_TOLERANCE) continue;
+    ranges = ranges.flatMap((range) =>
+      range.start >= end || range.end <= start
+        ? [range]
+        : [
+            { start: range.start, end: start },
+            { start: end, end: range.end },
+          ].filter((part) => part.end > part.start),
+    );
+  }
+  return ranges;
 }
 
 /** The buffers without what they remember receiving: one buffer, or all of them. */
@@ -1519,6 +1557,7 @@ function reduceFact(
           // twice. Media only, and with the span it lands at, so a removal
           // there can forget it.
           let appended = buffer.appended;
+          let landing = buffer.landing;
           const { renditionId, seq, segmentStart } = matched;
           if (seq >= 0 && renditionId !== undefined && segmentStart !== undefined) {
             const entry: AppendedSegment = {
@@ -1533,11 +1572,18 @@ function reduceFact(
                 .slice(1 - APPENDED_MEMORY),
               entry,
             ];
+            // Where an I-frame is about to land, so the ranges the buffer
+            // reports next gain media there and nowhere else.
+            const track = findTrack(state.presentation, matched.trackId);
+            if (appends && track !== null && isTrick(track)) {
+              landing = [...(landing ?? []), { start: entry.start, end: entry.end }];
+            }
           }
           nextBuffers.set(matched.sbId, {
             ...buffer,
             pendingAppends: buffer.pendingAppends + (appends ? 1 : 0),
             ...(appended !== undefined ? { appended } : {}),
+            ...(landing !== undefined ? { landing } : {}),
           });
           buffers = nextBuffers;
         }
@@ -1741,12 +1787,27 @@ function reduceFact(
           );
         }
       }
+      // While an I-frame track shows, the ranges gain media only where a
+      // segment landed: a slot the browser reports and no append filled
+      // stays a gap, and a seek into it fetches its segment.
+      const shown = findTrack(state.presentation, state.tracks.active.get('video') ?? '');
+      const { landing, ...held } = buffer;
+      const ranges =
+        msg.ranges !== undefined &&
+        msg.sbId === sbIdFor('video') &&
+        shown !== null &&
+        isTrick(shown)
+          ? withoutUnreceived([...buffer.ranges, ...(landing ?? [])], msg.ranges)
+          : msg.ranges;
+      const pendingAppends = Math.max(0, buffer.pendingAppends - 1);
       const buffers = new Map(state.buffers);
       buffers.set(msg.sbId, {
-        ...buffer,
-        ...(msg.ranges !== undefined ? { ranges: msg.ranges } : {}),
+        ...held,
+        ...(ranges !== undefined ? { ranges } : {}),
         ...(appended !== undefined ? { appended } : {}),
-        pendingAppends: Math.max(0, buffer.pendingAppends - 1),
+        // With no append in flight every span has landed.
+        ...(landing !== undefined && pendingAppends > 0 ? { landing } : {}),
+        pendingAppends,
       });
       // A successful append proves the buffer works: the breaker resets.
       let bufferErrors = state.bufferErrors;
@@ -1894,16 +1955,26 @@ function reduceFact(
     case 'SEEKING': {
       // Seeking out of the ended phase resumes an ordinary ready state.
       const phase = state.lifecycle.phase === 'ended' ? 'ready' : state.lifecycle.phase;
-      // A seek starts the decisions over: what the buffers last received
-      // no longer says anything about what the playhead needs.
+      // A seek that lands just before what every buffer already holds
+      // moves into it now. No append is on its way to move it later, and
+      // Chrome and WebKit wait at such a seek.
+      const to = seekIntoBuffered(state.buffers, msg.to);
       return [
         {
           ...state,
           lifecycle: { phase },
+          // What a buffer received describes one run of appends: a segment
+          // that left nothing as the first of a run can land whole after
+          // the one before it, and a part continues only the part appended
+          // right before it. A seek starts a new run, so the memory goes.
           buffers: forgetAppended(state.buffers),
-          playback: { ...state.playback, currentTime: msg.to, seeking: true },
+          // A segment that shows no range in its slot then loads again, and
+          // that fetch answers the seek. The breaker counts from here, or a
+          // page that seeks to one place six times would end playback.
+          scheduling: clearRepeat(state.scheduling),
+          playback: { ...state.playback, currentTime: to ?? msg.to, seeking: true },
         },
-        [],
+        to === null ? [] : [{ kind: 'seekElement', to }],
       ];
     }
 

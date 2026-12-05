@@ -46,12 +46,22 @@ function presentation(withTrick: boolean): Presentation {
 /** A media element with the members the stage touches. */
 function fakeElement() {
   const listeners = new Map<string, () => void>();
+  let time = 30;
+  const writes: number[] = [];
   return {
     muted: false,
     paused: false,
     seeking: false,
     playbackRate: 1,
-    currentTime: 30,
+    get currentTime() {
+      return time;
+    },
+    set currentTime(to: number) {
+      time = to;
+      writes.push(to);
+    },
+    /** Every write of `currentTime`, in order. */
+    writes,
     seekable: { length: 1, start: () => 0, end: () => 600 },
     play: vi.fn(async () => undefined),
     pause: vi.fn(function (this: { paused: boolean }) {
@@ -381,13 +391,112 @@ describe('engine.trick', () => {
     ]);
   });
 
-  it('every scrub position seeks the element; the browser drops seeks it did not finish', () => {
+  it('a scrub runs one seek at a time, and the newest position follows when it ends', () => {
     const { api, element } = install();
     api.scrubStart();
-    element.seeking = true;
     api.scrubTo(10);
     api.scrubTo(20);
-    expect(element.currentTime).toBe(20);
+    api.scrubTo(25);
+    expect(element.writes).toEqual([10]);
+    element.fire('seeked');
+    expect(element.writes).toEqual([10, 25]);
+    // Nothing waits behind the second seek.
+    element.fire('seeked');
+    vi.advanceTimersByTime(5000);
+    expect(element.writes).toEqual([10, 25]);
+  });
+
+  it('a position the scrub is at or is seeking to writes nothing', () => {
+    const { api, element } = install();
+    api.scrubStart();
+    // The element is at 30.
+    api.scrubTo(30);
+    expect(element.writes).toEqual([]);
+    api.scrubTo(10);
+    api.scrubTo(10);
+    element.fire('seeked');
+    api.scrubTo(10);
+    expect(element.writes).toEqual([10]);
+    // The kernel moved the seek into the frame the buffer holds: 10 stays asked for.
+    element.currentTime = 10.055;
+    element.fire('seeked');
+    api.scrubTo(10);
+    expect(element.writes).toEqual([10, 10.055]);
+    // Back to the position asked for behind a seek: nothing to do when it ends.
+    api.scrubTo(40);
+    api.scrubTo(50);
+    api.scrubTo(40);
+    element.fire('seeked');
+    expect(element.writes).toEqual([10, 10.055, 40]);
+  });
+
+  it('a seek that has not ended after half a second gives way to the newest position', () => {
+    const { api, element } = install();
+    api.scrubStart();
+    api.scrubTo(10);
+    api.scrubTo(20);
+    vi.advanceTimersByTime(499);
+    expect(element.writes).toEqual([10]);
+    vi.advanceTimersByTime(1);
+    expect(element.writes).toEqual([10, 20]);
+    // The seek to 20 never ends either: the pointer rests, then moves on.
+    vi.advanceTimersByTime(2000);
+    api.scrubTo(20);
+    expect(element.writes).toEqual([10, 20]);
+    api.scrubTo(60);
+    expect(element.writes).toEqual([10, 20, 60]);
+  });
+
+  it('scrubEnd ends on its time whatever is in flight, and nothing follows it', () => {
+    const { api, element, dispatched } = install();
+    api.scrubStart();
+    api.scrubTo(10);
+    api.scrubTo(20);
+    api.scrubEnd(42);
+    expect(dispatched).toContainEqual({ type: 'SEEK', to: 42 });
+    element.fire('seeked');
+    vi.advanceTimersByTime(5000);
+    expect(element.writes).toEqual([10]);
+    // The kernel seeks to 42. The next scrub starts over: 10 seeks again.
+    element.currentTime = 42;
+    api.scrubStart();
+    api.scrubTo(10);
+    expect(element.writes).toEqual([10, 42, 10]);
+  });
+
+  it('scrubEnd without a time ends on the last position asked for', () => {
+    const { api, element, dispatched } = install();
+    api.scrubStart();
+    api.scrubTo(10);
+    // The kernel moved the seek into the frame the buffer holds.
+    element.currentTime = 10.055;
+    api.scrubEnd();
+    expect(dispatched).toContainEqual({ type: 'SEEK', to: 10 });
+
+    // A position still waiting behind a seek is the last one asked for.
+    api.scrubStart();
+    api.scrubTo(15);
+    api.scrubTo(20);
+    api.scrubEnd();
+    expect(dispatched).toContainEqual({ type: 'SEEK', to: 20 });
+  });
+
+  it('scrubEnd before any position ends where the playhead is', () => {
+    const { api, dispatched } = install();
+    api.scrubStart();
+    api.scrubEnd();
+    expect(dispatched).toContainEqual({ type: 'SEEK', to: 30 });
+  });
+
+  it('a scan that replaces a scrub drops the position waiting', () => {
+    const { api, element } = install();
+    api.scrubStart();
+    api.scrubTo(10);
+    api.scrubTo(20);
+    api.setRate(8);
+    element.fire('seeked');
+    vi.advanceTimersByTime(5000);
+    expect(element.writes).toEqual([10]);
   });
 
   it('scrub positions stay inside the seekable range', () => {
@@ -395,6 +504,7 @@ describe('engine.trick', () => {
     api.scrubStart();
     api.scrubTo(-5);
     expect(element.currentTime).toBe(0);
+    element.fire('seeked');
     api.scrubTo(9999);
     expect(element.currentTime).toBe(600);
   });
@@ -507,6 +617,7 @@ describe('engine.trick', () => {
     expect(element.play).not.toHaveBeenCalled();
     expect(dispatched).toEqual([]);
     api.scrubStart();
+    element.fire('seeked');
     api.scrubTo(90);
     expect(element.currentTime).toBe(90);
 

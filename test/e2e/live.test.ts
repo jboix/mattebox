@@ -76,3 +76,40 @@ it('70. the live start plays from the edge without waiting for recovery', async 
   expect(traceEvents(player)).not.toContain('recovery:nudge');
   expect(engine.error?.code ?? null).toBeNull();
 });
+
+it('71. a paused seek just before buffered media ends without waiting for recovery', async () => {
+  // The playlist of a broadcast that ended 2 minutes ago: 20 s on demand,
+  // with audio in a buffer of its own, where Chrome waits at a seek that
+  // lands before a range. A 2 s buffer goal leaves the buffers apart.
+  const player = await boot({
+    src: 'hls-live',
+    url: `/live/${flavor}/master-av.m3u8?t0=${Date.now() - 200_000}`,
+  });
+  const { engine, video } = player;
+  engine.dispatch({ type: 'SET_BUFFER_GOAL', seconds: 2 });
+  await play(player, 0.3, 15_000);
+  video.pause();
+  video.currentTime = 14;
+  await until(() => !video.seeking && video.readyState >= 2, 'media at 14 s', 10_000);
+  let start = 0;
+  for (let i = 0; i < video.buffered.length; i += 1) {
+    if (video.buffered.start(i) <= 14 && video.buffered.end(i) > 14)
+      start = video.buffered.start(i);
+  }
+  expect(start).toBeGreaterThan(11);
+  // 0.2 s before the range: the scheduler fetches nothing for a gap this
+  // small, so no append comes to move the seek.
+  video.currentTime = start - 0.2;
+  await until(() => !video.seeking, 'the seek before the range ended', 10_000);
+  expect(video.currentTime).toBeGreaterThan(start);
+  expect(video.currentTime).toBeLessThan(start + 0.2);
+  // The watchdog reports a seek that waits: none before the range.
+  const stalls = engine.stats
+    .trace()
+    .flatMap((entry) =>
+      entry.msg.type === 'STALLED' && Math.abs(entry.msg.at - start) < 1 ? [entry.msg.at] : [],
+    );
+  expect(stalls).toEqual([]);
+  expect(traceEvents(player)).not.toContain('recovery:nudge');
+  expect(engine.error?.code ?? null).toBeNull();
+});

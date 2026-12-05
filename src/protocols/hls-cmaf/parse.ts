@@ -1097,6 +1097,31 @@ export function parse(
 }
 
 /**
+ * The shift that gives the first segment `next` shares with `prior`, by
+ * media sequence number, the start it has in `prior`. Null without a
+ * shared number. With `sameDuration`, null also when the shared segment
+ * lasts differently in each: two playlists of different tracks may count
+ * their segments independently (RFC 8216 §6.3.2), and an equal number
+ * then names two different segments.
+ */
+function sequenceShift(
+  prior: readonly Segment[],
+  next: readonly Segment[],
+  sameDuration?: boolean,
+): number | null {
+  const bySeq = new Map(prior.map((s) => [s.seq, s]));
+  for (const segment of next) {
+    const known = bySeq.get(segment.seq);
+    if (known === undefined) continue;
+    return sameDuration === true &&
+      Math.abs(known.duration - segment.duration) > segment.duration / 10
+      ? null
+      : known.start - segment.start;
+  }
+  return null;
+}
+
+/**
  * The presentation-time shift that puts a refreshed live window back on the
  * timeline the previous window established. parseMediaPlaylist numbers every
  * window from zero, but playback needs one stable seq->time map across
@@ -1108,11 +1133,8 @@ export function parse(
 function timelineShift(previous: SegmentAddressing, next: readonly Segment[]): number {
   if (!Array.isArray(previous) || previous.length === 0 || next.length === 0) return 0;
   const prior = previous as readonly Segment[];
-  const startBySeq = new Map(prior.map((s) => [s.seq, s.start]));
-  for (const segment of next) {
-    const priorStart = startBySeq.get(segment.seq);
-    if (priorStart !== undefined) return priorStart - segment.start;
-  }
+  const shared = sequenceShift(prior, next);
+  if (shared !== null) return shared;
   // No shared sequence: the window slid entirely past what this rendition
   // had, as happens to a rendition fetched at startup and reloaded only
   // once a switch made it active. Extrapolate along the sequence numbers at
@@ -1123,6 +1145,54 @@ function timelineShift(previous: SegmentAddressing, next: readonly Segment[]): n
   const first = next[0] as Segment;
   const average = prior.reduce((sum, s) => sum + s.duration, 0) / prior.length;
   return last.start + (first.seq - last.seq) * average - first.start;
+}
+
+/**
+ * The shift for a live playlist loaded for the first time whose track holds
+ * no other loaded rendition: an I-frame playlist, an audio or subtitle
+ * rendition selected late. Numbered from zero it would start at the
+ * beginning of the session, while the timeline has moved on since. Three
+ * anchors, the first that exists:
+ *
+ * 1. EXT-X-PROGRAM-DATE-TIME. Playlists of one multivariant playlist map
+ *    dates to media time consistently (RFC 8216 §6.2.4), so the date the
+ *    timeline already holds places this playlist exactly.
+ * 2. A media sequence number another track's playlist holds too, for a
+ *    segment of the same duration. A packager that cuts every rendition at
+ *    the same boundaries numbers them alike, though nothing requires it
+ *    (RFC 8216 §6.3.2).
+ * 3. The start of the loaded window that slid furthest. Content in one
+ *    playlist and not in another lies at an end and lasts at most a target
+ *    duration (RFC 8216 §6.2.4), so this is right to within one segment.
+ *
+ * Never before zero: the first playlist of the session sets the start of
+ * the timeline, and a negative start is no seekable position.
+ */
+function joiningShift(
+  running: MediaPlaylist['dateAnchor'],
+  others: readonly (readonly Segment[])[],
+  playlist: MediaPlaylist,
+): number {
+  const date = playlist.dateAnchor;
+  let shift = 0;
+  if (date !== undefined && running !== undefined) {
+    // To the millisecond, the precision of the tag: epoch seconds this
+    // large carry a rounding error that would otherwise reach every start.
+    shift =
+      running.presentationTime +
+      Math.round((date.wallClock - running.wallClock) * 1000) / 1000 -
+      date.presentationTime;
+  } else {
+    for (const other of others) {
+      const shared = sequenceShift(other, playlist.segments, true);
+      if (shared !== null) {
+        shift = shared;
+        break;
+      }
+      shift = Math.max(shift, (other[0] as Segment).start);
+    }
+  }
+  return Math.max(0, shift);
 }
 
 /**
@@ -1145,16 +1215,21 @@ export function refreshFor(
   // on the running timeline. A VOD rendition needs no such anchor, and its
   // siblings may cut segments at other boundaries.
   let sibling: readonly Segment[] = [];
+  // The loaded media playlists of the other tracks, for a rendition with
+  // no sibling either.
+  const others: (readonly Segment[])[] = [];
   for (const period of presentation.periods) {
     for (const track of period.tracks) {
-      if (!track.renditions.some((r) => r.id === renditionId)) continue;
+      const own = track.renditions.some((r) => r.id === renditionId);
       for (const rendition of track.renditions) {
         if (rendition.id === renditionId) {
           previous = rendition.segments;
         } else if (Array.isArray(rendition.segments) && rendition.segments.length > 0) {
           const candidate = rendition.segments as readonly Segment[];
           const newest = (list: readonly Segment[]) => list[list.length - 1]?.seq ?? -1;
-          if (newest(candidate) > newest(sibling)) sibling = candidate;
+          if (!own) {
+            if (rendition.playlistUrl !== undefined) others.push(candidate);
+          } else if (newest(candidate) > newest(sibling)) sibling = candidate;
         }
       }
     }
@@ -1174,9 +1249,11 @@ export function refreshFor(
   ) {
     return null;
   }
-  const anchor =
-    !playlist.endlist && knownLast === undefined && sibling.length > 0 ? sibling : previous;
-  const shift = timelineShift(anchor, playlist.segments);
+  const firstLoad = !playlist.endlist && knownLast === undefined;
+  const shift =
+    firstLoad && sibling.length === 0
+      ? joiningShift(presentation.live?.dateAnchor, others, playlist)
+      : timelineShift(firstLoad ? sibling : previous, playlist.segments);
   const segments =
     shift === 0
       ? playlist.segments

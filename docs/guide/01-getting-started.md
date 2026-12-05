@@ -62,6 +62,10 @@ the browser already does.
 | Throughput and trace      | `engine.stats`                     |
 | The last fatal error      | `engine.error`                     |
 
+A seek to a time with no media, up to 0.25 s before buffered media, ends
+0.05 s inside that media. The engine moves it there, because some browsers
+wait at such a seek. You get `seeking` twice and `seeked` once.
+
 `mattebox.from(video)` returns the engine attached to an element.
 
 ```ts

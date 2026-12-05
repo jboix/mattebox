@@ -136,6 +136,13 @@ export interface BufferState {
    * because a flush or an eviction took what it left and a fetch restores it.
    */
   readonly appended?: readonly AppendedSegment[];
+  /**
+   * The playlist spans of the I-frame segments handed to this buffer while
+   * an append is in flight. An I-frame lasts its whole slot, and a browser
+   * reports a gap of up to one frame length between two ranges as buffered
+   * (Firefox). The ranges kept here gain media only where a segment landed.
+   */
+  readonly landing?: readonly { readonly start: number; readonly end: number }[];
 }
 
 /** One media segment a buffer received, with the span it was appended at. */

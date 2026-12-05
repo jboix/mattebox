@@ -313,6 +313,78 @@ describe('seek handling', () => {
   });
 });
 
+describe('a playhead within the tolerance before a segment boundary', () => {
+  // Six-second segments numbered from 1, as in Apple's fMP4 example stream:
+  // segment 32 spans 186 to 192 and segment 33 spans 192 to 198. The video
+  // frames of a segment start 33 ms after its playlist time.
+  const segments: Segment[] = Array.from({ length: 100 }, (_, index) => ({
+    seq: index + 1,
+    start: index * 6,
+    duration: 6,
+    url: `https://cdn.example/v/${index + 1}.m4s`,
+  }));
+  const rendition: Rendition = { ...vodRendition(0), segments };
+  const period = vodPeriod(rendition);
+
+  function fetchedAt(
+    currentTime: number,
+    ranges: TimeRangesSnapshot,
+    appended?: ScheduleTrackInput['appended'],
+  ): number[] {
+    const result = schedule(
+      input({
+        currentTime,
+        duration: 600,
+        tracks: [
+          track({ rendition, period, ranges, ...(appended !== undefined ? { appended } : {}) }),
+        ],
+      }),
+    );
+    return result.requests.map((r) => r.seq);
+  }
+
+  it('fetches the segment under the playhead when the next one is buffered and starts too late to cover it', () => {
+    // A seek to 191.757 with video buffered from 192.033: 0.276 s ahead,
+    // more than the tolerance. The buffer does not cover the playhead, and
+    // a browser does not end the seek there.
+    const buffered = [
+      { start: 0.033333, end: 36.033333 },
+      { start: 192.033333, end: 318.033333 },
+    ];
+    expect(fetchedAt(191.757, buffered)).toEqual([32]);
+  });
+
+  it('fetches nothing when the next one is buffered and starts within the tolerance', () => {
+    // The audio of the same seek, buffered from 191.785.
+    const buffered = [
+      { start: 0, end: 35.924 },
+      { start: 191.785333, end: 329.662666 },
+    ];
+    expect(fetchedAt(191.757, buffered)).toEqual([]);
+    // Video 0.133 s ahead: the seek moves into it, no fetch fills the gap.
+    expect(fetchedAt(191.9, [{ start: 192.033333, end: 318.033333 }])).toEqual([]);
+  });
+
+  it('with nothing buffered, fetches the next segment first, then the one under the playhead', () => {
+    expect(fetchedAt(191.757, [])).toEqual([33]);
+    // Segment 33 landed 0.276 s past the playhead.
+    expect(fetchedAt(191.757, [{ start: 192.033333, end: 198.033333 }])).toEqual([32]);
+    // Both landed: the buffer covers the playhead and the run goes on.
+    expect(fetchedAt(191.757, [{ start: 186.033333, end: 198.033333 }])).toEqual([34]);
+  });
+
+  it('does not fetch the segment under the playhead again when the buffer received it', () => {
+    // Its media ended short of the playhead. A second fetch brings the same bytes.
+    const buffered = [
+      { start: 186.033333, end: 191.5 },
+      { start: 192.033333, end: 318.033333 },
+    ];
+    expect(fetchedAt(191.757, buffered)).toEqual([]);
+    const received = [{ renditionId: 'v-1', seq: 32 }];
+    expect(fetchedAt(191.757, [{ start: 192.033333, end: 318.033333 }], received)).toEqual([]);
+  });
+});
+
 describe('discontinuities and periods through one path', () => {
   it('a discontinuity crossing applies setTimestampOffset before the append', () => {
     const rendition: Rendition = {

@@ -74,13 +74,15 @@ export interface TrickApi {
    */
   scrubStart(): void;
   /**
-   * Shows the key frame at `time`. Call it on every pointer move: the
-   * browser drops a seek still in flight when a new one starts. After the
-   * I-frame track failed during the scrub, it seeks the normal stream.
+   * Shows the key frame at `time`. Call it on every pointer move: one seek
+   * runs at a time, and the newest time follows when that seek ends, or
+   * after half a second when it has not ended. A call with the time last
+   * asked for seeks nothing. After the I-frame track failed during the
+   * scrub, it seeks the normal stream.
    */
   scrubTo(time: number): void;
   /**
-   * Ends scrubbing at `time`, or where the scrub left the playhead: the
+   * Ends scrubbing at `time`, or at the last time given to scrubTo: the
    * normal stream returns, and playback resumes if it was playing before.
    */
   scrubEnd(time?: number): void;
@@ -117,6 +119,13 @@ const TABLES_BYTES = 188 * 8;
 const EDGE_MARGIN = 2;
 /** While scrubbing only the frame under the pointer matters, not seconds ahead. */
 const SCRUB_BUFFER_GOAL = 4;
+/**
+ * A scrub seek that has not ended after this long gives way to a newer
+ * time. An I-frame seek ends in a fraction of it. One that has not is
+ * waiting for bytes that are slow or will not come, and the pointer is
+ * already elsewhere.
+ */
+const SCRUB_SEEK_MS = 500;
 /** Decoded preview frames kept, by segment and width. */
 const FRAME_CACHE_SIZE = 24;
 const DEFAULT_FRAME_WIDTH = 320;
@@ -350,13 +359,56 @@ export default function trickPlay(): Stage {
       /** True when a new source loaded since scanning or scrubbing began; both just stop. */
       function stale(): boolean {
         if (saved === null || loads === currentLoads()) return false;
-        scrubbing = false;
+        leave();
         end('load', false);
         return true;
       }
 
       // ---- scrubbing --------------------------------------------------
       let scrubbing = false;
+      /** The last time the scrub wrote to the element, or null before its first write. */
+      let wrote: number | null = null;
+      /** The newest time asked for behind a seek in flight, or null. */
+      let queued: number | null = null;
+      /** Set while the seek of `wrote` is in flight and may hold the next one back. */
+      let holding: ReturnType<typeof setTimeout> | undefined;
+
+      /**
+       * Seeks the element, not the kernel, which follows the seeking event:
+       * a kernel SEEK aborts the small I-frame fetches in flight. Nothing
+       * for the time the scrub wrote last, or the time the element is at
+       * before the first write. The kernel moves a seek that waits just
+       * before the buffered frame into it, and a second write of the same
+       * time would move it back out.
+       */
+      function write(time: number): void {
+        if (time === (wrote ?? element.currentTime)) return;
+        wrote = time;
+        holding = setTimeout(advance, SCRUB_SEEK_MS);
+        element.currentTime = time;
+      }
+
+      /** Nothing is in flight or waiting any more. */
+      function release(): void {
+        clearTimeout(holding);
+        holding = undefined;
+        queued = null;
+      }
+
+      /** The seek in flight ended or is overdue: the time waiting behind it goes next. */
+      function advance(): void {
+        const next = queued;
+        release();
+        if (next !== null) write(next);
+      }
+      element.addEventListener('seeked', advance);
+
+      /** Leaves scrubbing with no seek of its own in flight or waiting. */
+      function leave(): void {
+        scrubbing = false;
+        wrote = null;
+        release();
+      }
 
       /**
        * The kernel left the I-frame track because it failed, and selected
@@ -454,15 +506,17 @@ export default function trickPlay(): Stage {
 
       function scrubTo(time: number): void {
         if (stale() || !scrubbing || !Number.isFinite(time)) return;
-        // The element, not the kernel: seeks this frequent must not abort the
-        // small I-frame fetches in flight. The kernel follows the seeking event.
-        element.currentTime = clamp(time);
+        const to = clamp(time);
+        // One seek at a time: a pointer moves every 17 ms, and each write
+        // restarts the browser's seek before it reaches its frame.
+        if (holding === undefined) write(to);
+        else queued = to;
       }
 
       function scrubEnd(time?: number): void {
         if (stale() || !scrubbing) return;
-        scrubbing = false;
-        const to = clamp(time ?? element.currentTime);
+        const to = clamp(time ?? queued ?? wrote ?? element.currentTime);
+        leave();
         // Through the kernel, so the switch back plans around this time and
         // not around the last seek the element reported.
         ctx.dispatch({ type: 'SEEK', to });
@@ -629,7 +683,7 @@ export default function trickPlay(): Stage {
           // A scrub that lost the I-frame track ends first: no scan follows it.
           if (scrubbing && ctx.getState().tracks.trickFailed === true) scrubEnd();
           // A scan replaces a scrub; what to restore stays the same.
-          scrubbing = false;
+          leave();
           if (next === 1) {
             if (rate !== 1) end('rate');
             return;
@@ -672,6 +726,8 @@ export default function trickPlay(): Stage {
         offSelected();
         for (const bitmap of frames.values()) bitmap.close();
         frames.clear();
+        release();
+        element.removeEventListener('seeked', advance);
         element.removeEventListener('timeupdate', onTimeUpdate);
         for (const name of TAKEOVER) element.removeEventListener(name, onTakeover);
       };
