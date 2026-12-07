@@ -35,7 +35,7 @@ pnpm run verify    # everything CI checks
 against the shipped ES2015 build. It needs ffmpeg for the stream corpus. CI
 runs them nightly and on labelled pull requests, `verify` does not.
 
-Requirements: Node 24 or later, pnpm via corepack (version pinned in
+Requirements: Node 26.13 or later, pnpm via corepack (version pinned in
 `packageManager`).
 
 ## Rules

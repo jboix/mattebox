@@ -3,13 +3,14 @@
 // players), docs/hls-chart-{dark,light}.svg (HLS alone against the other
 // players' HLS builds) and docs/preset-chart-{dark,light}.svg (every preset).
 // Mattebox rows are the built dist/cdn bundles, ES2015; the other players are
-// pinned npm versions, fetched at run time. Bump a version here to move its
-// bar. Everything is min+gzip. The size chart takes each engine's
-// compatibility build. The HLS chart takes the smallest build each project
-// publishes that plays HLS with fMP4 and MPEG-TS segments and DRM.
+// pinned npm versions, fetched once and kept in node_modules/.cache. Bump a
+// version here to move its bar. Everything is min+gzip. The size chart takes
+// each engine's compatibility build. The HLS chart takes the smallest build
+// each project publishes that plays HLS with fMP4 and MPEG-TS segments and DRM.
 //
 //   pnpm run build && pnpm run size-chart
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -183,13 +184,50 @@ function tarEntry(tar, wanted) {
 /** The unpacked tarball of each package fetched so far, by name and version. */
 const tarballs = new Map();
 
-/** Fetches a package's tarball at its pinned version, once per run. */
+/**
+ * Fetches a URL's body, up to three times. The registry sometimes cuts a
+ * tarball short: `fetch` throws then, or the bytes miss their `integrity`
+ * (the npm `sha512-` form).
+ */
+async function download(url, integrity) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+      const body = Buffer.from(await response.arrayBuffer());
+      if (
+        integrity !== undefined &&
+        `sha512-${createHash('sha512').update(body).digest('base64')}` !== integrity
+      ) {
+        throw new Error(`${url} does not match its integrity`);
+      }
+      return body;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
+}
+
+/** Where fetched tarballs are kept. A pinned version never changes, so a run fetches it once. */
+const CACHE = join(ROOT, 'node_modules', '.cache', 'size-chart');
+
+/** A package's tarball at its pinned version, from the cache or the registry. */
 async function tarballOf(pkg) {
-  const key = `${pkg}@${VERSIONS[pkg]}`;
+  const version = VERSIONS[pkg];
+  const key = `${pkg}@${version}`;
   if (!tarballs.has(key)) {
-    const meta = await (await fetch(`https://registry.npmjs.org/${pkg}/${VERSIONS[pkg]}`)).json();
-    const tgz = Buffer.from(await (await fetch(meta.dist.tarball)).arrayBuffer());
-    tarballs.set(key, { version: meta.version, tar: gunzipSync(tgz) });
+    const file = join(CACHE, `${pkg.replace('/', '+')}-${version}.tgz`);
+    if (!existsSync(file)) {
+      const meta = JSON.parse(
+        String(await download(`https://registry.npmjs.org/${pkg}/${version}`)),
+      );
+      const tgz = await download(meta.dist.tarball, meta.dist.integrity);
+      mkdirSync(CACHE, { recursive: true });
+      // Renamed into place, so a run that is cut leaves no partial file.
+      writeFileSync(`${file}.part`, tgz);
+      renameSync(`${file}.part`, file);
+    }
+    tarballs.set(key, { version, tar: gunzipSync(readFileSync(file)) });
   }
   return tarballs.get(key);
 }
