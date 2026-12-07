@@ -124,7 +124,6 @@ export function createMseController(options: MseControllerOptions): MseControlle
   let sourceNodes: HTMLSourceElement[] = [];
   /** The options of the current attach, so a reset reattaches the same way. */
   let attachOptions: AttachOptions | undefined;
-  let pendingEndOfStream: 'network' | 'decode' | 'none' | null = null;
   let pendingDuration: number | null = null;
   let pendingLiveRange: { start: number; end: number } | null = null;
   let unobserveManaged: (() => void) | null = null;
@@ -173,7 +172,7 @@ export function createMseController(options: MseControllerOptions): MseControlle
     return mediaSource.readyState === 'open' || !opened;
   }
 
-  /** endOfStream and duration assignment both throw while any buffer updates; run them at quiet points. */
+  /** A duration assignment throws while any buffer updates; it runs at a quiet point. */
   function runDeferredGlobalOps(): void {
     if (mediaSource === null || mediaSource.readyState !== 'open' || !allIdle()) return;
     if (pendingDuration !== null) {
@@ -202,19 +201,6 @@ export function createMseController(options: MseControllerOptions): MseControlle
           // Closed between the check and the call, or a browser without
           // the method behind a feature flag; the next window retries.
         }
-      }
-    }
-    if (pendingEndOfStream !== null) {
-      const reason = pendingEndOfStream;
-      pendingEndOfStream = null;
-      try {
-        if (reason === 'none') {
-          mediaSource.endOfStream();
-        } else {
-          mediaSource.endOfStream(reason);
-        }
-      } catch {
-        // Same race as above.
       }
     }
   }
@@ -466,7 +452,6 @@ export function createMseController(options: MseControllerOptions): MseControlle
     managed = false;
     remotePlaybackBefore = null;
     attachOptions = undefined;
-    pendingEndOfStream = null;
     pendingDuration = null;
     pendingLiveRange = null;
   }
@@ -614,6 +599,17 @@ export function createMseController(options: MseControllerOptions): MseControlle
       const clamped = evictor.clamp(entry.sb, effect.start, effect.end, currentTime());
       if (clamped === null) return undefined;
       entry.queue.enqueue({ op: 'remove', start: clamped.start, end: clamped.end });
+      // The seek goes through the queue, because the removal waits there
+      // behind an append in progress. To the position the element has
+      // then: a seek the page wrote since is the one that starts again.
+      if (effect.restart) {
+        entry.queue.enqueue({
+          op: 'run',
+          run: () => {
+            if (element !== null) element.currentTime = currentTime();
+          },
+        });
+      }
       return undefined;
     });
 
@@ -630,14 +626,23 @@ export function createMseController(options: MseControllerOptions): MseControlle
     });
 
     runner.register('endOfStream', (effect) => {
-      if (mediaSource === null || mediaSource.readyState !== 'open') {
-        // Calling endOfStream on a closed or ended source is an
-        // InvalidStateError; the stream is already not open, so the intent
-        // is moot. Deliberate no-op.
+      // The reducer ends the stream on the ranges of the last updateend,
+      // and an operation in a queue changes them. A flush queued before
+      // this effect would end the stream on an empty buffer, and the end
+      // sets the duration to the highest buffered end, 0 then (W3C Media
+      // Source Extensions, end of stream algorithm). So the request is
+      // not kept: the reducer decides again at that operation's updateend.
+      // A closed or ended source needs no end either.
+      if (mediaSource === null || mediaSource.readyState !== 'open' || !allIdle()) {
         return undefined;
       }
-      pendingEndOfStream = effect.reason ?? 'none';
-      runDeferredGlobalOps();
+      try {
+        if (effect.reason === undefined) mediaSource.endOfStream();
+        else mediaSource.endOfStream(effect.reason);
+      } catch {
+        // The source closed between the check and the call; absorbed by
+        // the sourceclose fact.
+      }
       return undefined;
     });
 

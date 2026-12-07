@@ -390,6 +390,14 @@ export type Effect =
       readonly sbId: string;
       readonly start: number;
       readonly end: number;
+      /**
+       * The element seeks to its own position when the removal ends, so
+       * the decoder starts again on what the buffer receives next. A seek
+       * written before the removal finds the removed content, and a
+       * browser that read from it does not end the seek on the content
+       * that replaces it.
+       */
+      readonly restart?: true;
     }
   | { readonly kind: 'changeType'; readonly sbId: string; readonly codecs: string }
   | { readonly kind: 'setTimestampOffset'; readonly sbId: string; readonly offset: number }

@@ -279,15 +279,16 @@ describe('an I-frame range or playlist that fails to load', () => {
         status: 404,
       },
     ]);
-    // The element is sound: the buffer empties and the playhead stays.
+    // The element is sound: the buffer empties, and the element seeks to
+    // its own position when the removal ends.
     expect(kinds(effects)).not.toContain('resetSource');
     expect(effects).toContainEqual({
       kind: 'remove',
       sbId: 'sb:video',
       start: 0,
       end: Number.POSITIVE_INFINITY,
+      restart: true,
     });
-    expect(effects).toContainEqual({ kind: 'seekElement', to: 42 });
   });
 
   it('counts for a playlist fetch that names an I-frame rendition', () => {

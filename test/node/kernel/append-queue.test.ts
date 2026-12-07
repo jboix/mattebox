@@ -1,10 +1,16 @@
 /**
- * The parser reset before an append that starts a coded frame group, on a
- * stand-in SourceBuffer that records its calls. `abort()` throws an
- * InvalidStateError after endOfStream and on a buffer removed from its
- * media source (W3C Media Source Extensions, `SourceBuffer.abort()`), and
- * it cuts an append that is still running, so each of those is a case. A
- * write of the timestamp offset reopens an ended source.
+ * The order of the operations on one buffer, on a stand-in SourceBuffer
+ * that records its calls.
+ *
+ * The parser reset before an append that starts a coded frame group:
+ * `abort()` throws an InvalidStateError after endOfStream and on a buffer
+ * removed from its media source (W3C Media Source Extensions,
+ * `SourceBuffer.abort()`), and it cuts an append that is still running, so
+ * each of those is a case. A write of the timestamp offset reopens an
+ * ended source.
+ *
+ * A call queued behind a removal: it runs when the removal ends, so the
+ * seek that restarts the decoder never precedes its removal.
  */
 import { describe, expect, it } from 'vitest';
 import type { Fact } from '../../../src/index.js';
@@ -13,13 +19,13 @@ import { createAppendQueue } from '../../../src/kernel/append-queue.js';
 type SourceState = 'open' | 'ended' | 'removed';
 
 /** A SourceBuffer that keeps `updating` until `finish()` and names every call. */
-function standIn(source: SourceState = 'open') {
+function standIn(source: SourceState = 'open', ranges = 1) {
   const calls: string[] = [];
   const listeners = new Map<string, () => void>();
   const invalid = () => new DOMException('not open', 'InvalidStateError');
   const sb = {
     updating: false,
-    buffered: { length: 0 },
+    buffered: { length: ranges, end: () => 60 },
     addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
     removeEventListener: (type: string) => listeners.delete(type),
     abort() {
@@ -35,6 +41,10 @@ function standIn(source: SourceState = 'open') {
       if (source === 'removed') throw invalid();
       calls.push('offset');
       source = 'open';
+    },
+    remove() {
+      calls.push('remove');
+      sb.updating = true;
     },
     appendBuffer(data: ArrayBuffer) {
       if (source === 'removed') throw invalid();
@@ -54,7 +64,7 @@ function standIn(source: SourceState = 'open') {
     calls,
     facts,
     queue,
-    /** The append in progress ends. */
+    /** The operation in progress ends. */
     finish() {
       sb.updating = false;
       listeners.get('updateend')?.();
@@ -100,5 +110,30 @@ describe('an append that starts a coded frame group', () => {
     expect(calls).toEqual(['abort']);
     expect(facts).toEqual([]);
     expect(queue.idle()).toBe(false);
+  });
+});
+
+describe('a call queued behind a removal', () => {
+  const run = (calls: string[]) => ({ op: 'run', run: () => calls.push('run') }) as const;
+  const flush = { op: 'remove', start: 0, end: Number.POSITIVE_INFINITY } as const;
+
+  it('runs when the removal ends, which itself waits for the append in progress', () => {
+    const { calls, queue, finish } = standIn();
+    queue.enqueue({ op: 'append', data: bytes(1) });
+    queue.enqueue(flush);
+    queue.enqueue(run(calls));
+    expect(calls).toEqual(['append 1']);
+    finish();
+    expect(calls).toEqual(['append 1', 'remove']);
+    finish();
+    expect(calls).toEqual(['append 1', 'remove', 'run']);
+    expect(queue.idle()).toBe(true);
+  });
+
+  it('runs at once when the buffer holds nothing to remove', () => {
+    const { calls, queue } = standIn('open', 0);
+    queue.enqueue(flush);
+    queue.enqueue(run(calls));
+    expect(calls).toEqual(['run']);
   });
 });

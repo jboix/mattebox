@@ -705,16 +705,22 @@ function reduceCommand(
         const buffer = state.buffers.get(sbId);
         // Trick frames and normal frames never share the buffer: a switch
         // to or from an I-frame track clears all of it, behind the playhead
-        // too, and restarts the decoder where the playhead is.
+        // too, and restarts the decoder when the removal ends. A seek
+        // emitted here would run first when the removal waits behind an
+        // append, and that seek does not end on the new track's frames
+        // (Chromium, Firefox).
         const trickSwitch =
           track.contentType === 'video' &&
           (isTrick(track) || (previousTrack !== null && isTrick(previousTrack)));
         if (buffer !== undefined) {
           if (trickSwitch) {
-            effects.push(
-              { kind: 'remove', sbId, start: 0, end: Number.POSITIVE_INFINITY },
-              { kind: 'seekElement', to: state.playback.currentTime },
-            );
+            effects.push({
+              kind: 'remove',
+              sbId,
+              start: 0,
+              end: Number.POSITIVE_INFINITY,
+              restart: true,
+            });
           } else {
             const plan = planPinApply({
               strategy: msg.apply ?? 'now',

@@ -21,6 +21,8 @@ export type QueueOp =
       readonly group?: true;
     }
   | { readonly op: 'remove'; readonly start: number; readonly end: number }
+  /** Runs when every operation queued before it has ended. */
+  | { readonly op: 'run'; readonly run: () => void }
   | { readonly op: 'changeType'; readonly type: string }
   | { readonly op: 'setTimestampOffset'; readonly offset: number };
 
@@ -28,7 +30,7 @@ export interface AppendQueueCallbacks {
   absorb(fact: Fact): void;
   /** appendBuffer threw QuotaExceededError. `attempt` counts consecutive failures, starting at 1. */
   onQuota(sbId: SbId, attempt: number): void;
-  /** The queue drained and the buffer is not updating. Used for deferred endOfStream. */
+  /** The queue drained and the buffer is not updating. Used for a deferred duration. */
   onIdle(sbId: SbId): void;
 }
 
@@ -105,6 +107,9 @@ export function createAppendQueue(
           sb.remove(op.start, op.end);
           return true;
         }
+        case 'run':
+          op.run();
+          return false;
         case 'changeType':
           // Synchronous; no updateend follows.
           sb.changeType(op.type);

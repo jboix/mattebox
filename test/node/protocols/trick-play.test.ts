@@ -247,24 +247,24 @@ describe('switching to and from the trick track', () => {
     expect(seeked.playback.currentTime).toBe(42);
   });
 
-  it('clears the whole video buffer both ways, and restarts the decoder at the playhead', () => {
+  it('clears the whole video buffer both ways, and restarts the decoder when the removal ends', () => {
     const reduce = compose([dashCmaf()]);
     const { state } = boot(reduce, DASH_BASE, mpd(true));
     const [seeked] = reduce(withVideoBuffer(state), { type: 'SEEK', to: 30 });
+    // The removal carries the restart: a seek of its own would run while
+    // the removal still waits behind an append in progress.
+    const flush = {
+      kind: 'remove',
+      sbId: 'sb:video',
+      start: 0,
+      end: Number.POSITIVE_INFINITY,
+      restart: true,
+    };
     const [trick, toTrick] = reduce(seeked, { type: 'SELECT_TRACK', trackId: 'as-9' });
-    expect(toTrick).toContainEqual({
-      kind: 'remove',
-      sbId: 'sb:video',
-      start: 0,
-      end: Number.POSITIVE_INFINITY,
-    });
-    expect(toTrick).toContainEqual({ kind: 'seekElement', to: 30 });
+    expect(toTrick).toContainEqual(flush);
+    expect(toTrick.map((effect) => effect.kind)).not.toContain('seekElement');
     const [, back] = reduce(withVideoBuffer(trick), { type: 'SELECT_TRACK', trackId: 'as-1' });
-    expect(back).toContainEqual({
-      kind: 'remove',
-      sbId: 'sb:video',
-      start: 0,
-      end: Number.POSITIVE_INFINITY,
-    });
+    expect(back).toContainEqual(flush);
+    expect(back.map((effect) => effect.kind)).not.toContain('seekElement');
   });
 });

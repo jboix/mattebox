@@ -17,95 +17,14 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { server } from 'vitest/browser';
-import { writeMediaSegment } from '../../../src/containers/fmp4/writer.js';
-import { fragmentSamples, trexDefaults } from '../../../src/containers/mp4-box/index.js';
 import { mattebox } from '../../../src/index.js';
 import hlsCmaf from '../../../src/protocols/hls-cmaf/index.js';
 import trickPlay from '../../../src/stages/trick-play/index.js';
-import type { VideoProfile } from './helpers.js';
-import { fixture, pickVideoProfile, waitFor } from './helpers.js';
+import { pickVideoProfile, waitFor } from './helpers.js';
+import { SLOT_SECONDS, slottedHls } from './slotted-hls.js';
 
 const profile = pickVideoProfile();
-const ORIGIN = 'https://scrub-back.test';
 const SLOTS = 8;
-const SLOT_SECONDS = 6;
-/** The fixture segment holds 2 s; each sample lasts three times as long here. */
-const STRETCH = 3;
-const TIMESCALE = 15360;
-
-/**
- * Answers the playlists and the media of the stream from memory. `seg-N`
- * is the fixture segment moved to slot N, and `key-N` its key frame alone,
- * one frame long, as the byte range of an I-frame playlist holds it.
- */
-async function slottedHls(video: VideoProfile) {
-  const init = new Uint8Array(await fixture(video.init));
-  const data = new Uint8Array(await fixture(video.seg));
-  const traf = fragmentSamples(data, trexDefaults(init))[0];
-  if (traf === undefined) throw new Error('the fixture segment holds no samples');
-  const samples = traf.samples.map((sample) => ({
-    data: data.subarray(sample.offset, sample.offset + sample.size),
-    duration: sample.duration * STRETCH,
-    cts: sample.cts * STRETCH,
-    isKeyframe: sample.isKeyframe,
-  }));
-  const media = (slot: number, kept: typeof samples): ArrayBuffer =>
-    writeMediaSegment(slot + 1, [
-      {
-        trackId: traf.trackId,
-        baseMediaDecodeTime: slot * SLOT_SECONDS * TIMESCALE,
-        samples: kept,
-      },
-    ]).slice().buffer as ArrayBuffer;
-  const codecs = /codecs="([^"]+)"/.exec(video.type)?.[1] ?? '';
-  const map = new URL(`../../fixtures/segments/${video.init}`, import.meta.url).href;
-  const playlist = (name: string, iframes: boolean) =>
-    [
-      '#EXTM3U',
-      '#EXT-X-VERSION:6',
-      `#EXT-X-TARGETDURATION:${SLOT_SECONDS}`,
-      '#EXT-X-MEDIA-SEQUENCE:0',
-      '#EXT-X-PLAYLIST-TYPE:VOD',
-      ...(iframes ? ['#EXT-X-I-FRAMES-ONLY'] : []),
-      `#EXT-X-MAP:URI="${map}"`,
-      ...Array.from({ length: SLOTS }, (_, slot) => `#EXTINF:${SLOT_SECONDS}.0,\n${name}-${slot}`),
-      '#EXT-X-ENDLIST',
-      '',
-    ].join('\n');
-  const texts = new Map([
-    [
-      'master.m3u8',
-      [
-        '#EXTM3U',
-        '#EXT-X-VERSION:6',
-        '#EXT-X-INDEPENDENT-SEGMENTS',
-        `#EXT-X-STREAM-INF:BANDWIDTH=500000,CODECS="${codecs}",RESOLUTION=320x180`,
-        'media.m3u8',
-        `#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=50000,CODECS="${codecs}",RESOLUTION=320x180,URI="iframes.m3u8"`,
-        '',
-      ].join('\n'),
-    ],
-    ['media.m3u8', playlist('seg', false)],
-    ['iframes.m3u8', playlist('key', true)],
-  ]);
-  return {
-    url: `${ORIGIN}/master.m3u8`,
-    fetchImpl(url: string, request: RequestInit): Promise<Response> {
-      const name = url.startsWith(`${ORIGIN}/`) ? url.slice(ORIGIN.length + 1) : '';
-      const text = texts.get(name);
-      if (text !== undefined) {
-        const headers = { 'Content-Type': 'application/vnd.apple.mpegurl' };
-        return Promise.resolve(new Response(text, { status: 200, headers }));
-      }
-      const [kind, slot] = name.split('-');
-      if (kind === 'seg') return Promise.resolve(new Response(media(Number(slot), samples)));
-      if (kind === 'key') {
-        return Promise.resolve(new Response(media(Number(slot), samples.slice(0, 1))));
-      }
-      return fetch(url, request);
-    },
-  };
-}
 
 let stop: (() => Promise<void>) | null = null;
 
@@ -122,7 +41,7 @@ describe('a scrub that goes back one slot and forward again', () => {
       const el = document.createElement('video');
       el.muted = true;
       document.body.appendChild(el);
-      const source = await slottedHls(profile);
+      const source = await slottedHls(profile, SLOTS);
       const engine = mattebox({
         stages: [hlsCmaf(), trickPlay()],
         transport: { fetchImpl: source.fetchImpl },
