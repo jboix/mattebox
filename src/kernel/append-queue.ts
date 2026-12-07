@@ -14,7 +14,12 @@ import type { SbId } from '../types/kernel.js';
 import type { Fact } from '../types/messages.js';
 
 export type QueueOp =
-  | { readonly op: 'append'; readonly data: ArrayBuffer }
+  | {
+      readonly op: 'append';
+      readonly data: ArrayBuffer;
+      /** Resets the parser first, so the bytes start a coded frame group. */
+      readonly group?: true;
+    }
   | { readonly op: 'remove'; readonly start: number; readonly end: number }
   | { readonly op: 'changeType'; readonly type: string }
   | { readonly op: 'setTimestampOffset'; readonly offset: number };
@@ -46,6 +51,27 @@ function isInvalidState(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'InvalidStateError';
 }
 
+/**
+ * Resets the segment parser, so the next append starts a coded frame group.
+ * `abort()` throws an InvalidStateError after endOfStream. A write of the
+ * timestamp offset reopens an ended source, as an append does, and the
+ * reset then applies (W3C Media Source Extensions, SourceBuffer attributes).
+ */
+function resetParser(sb: SourceBuffer): void {
+  try {
+    sb.abort();
+  } catch {
+    try {
+      const offset = sb.timestampOffset;
+      sb.timestampOffset = offset;
+      sb.abort();
+    } catch {
+      // The buffer left its media source. The append throws the same and
+      // ends the queue.
+    }
+  }
+}
+
 export function createAppendQueue(
   sbId: SbId,
   sb: SourceBuffer,
@@ -62,6 +88,8 @@ export function createAppendQueue(
     try {
       switch (op.op) {
         case 'append':
+          // The pump runs this with the buffer idle, so the reset cuts no append.
+          if (op.group) resetParser(sb);
           sb.appendBuffer(op.data);
           quotaAttempts = 0;
           return true;

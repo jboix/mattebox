@@ -513,7 +513,7 @@ export function createMseController(options: MseControllerOptions): MseControlle
    * start. Bytes whose buffer is still waiting for sourceopen are held until
    * it opens. Bytes for a buffer that was never requested are dropped.
    */
-  function enqueueAppend(sbId: SbId, data: ArrayBuffer): void {
+  function enqueueAppend(sbId: SbId, data: ArrayBuffer, group?: true): void {
     // The probe reads init segments only; a media segment answers null.
     const probed = options.inferType?.(new Uint8Array(data)) ?? null;
     const known = types.get(sbId);
@@ -533,7 +533,7 @@ export function createMseController(options: MseControllerOptions): MseControlle
       else held.push(data);
       return;
     }
-    buffers.get(sbId)?.queue.enqueue({ op: 'append', data });
+    buffers.get(sbId)?.queue.enqueue({ op: 'append', data, ...(group ? { group } : {}) });
   }
 
   function registerHandlers(runner: EffectRunner): void {
@@ -604,7 +604,7 @@ export function createMseController(options: MseControllerOptions): MseControlle
     // the SEGMENT_LOADED fact, so every buffer operation reaches the queue
     // synchronously and in the order the reducer emitted it.
     runner.register('append', (effect) => {
-      enqueueAppend(effect.sbId, effect.data);
+      enqueueAppend(effect.sbId, effect.data, effect.group);
       return undefined;
     });
 

@@ -377,6 +377,13 @@ export type Effect =
       readonly kind: 'append';
       readonly sbId: string;
       readonly data: ArrayBuffer;
+      /**
+       * The bytes start a coded frame group of their own: the parser is
+       * reset before they are appended (W3C Media Source Extensions,
+       * `SourceBuffer.abort()`). Set for a whole segment of an I-frame
+       * track, whose frames land in any order.
+       */
+      readonly group?: true;
     }
   | {
       readonly kind: 'remove';

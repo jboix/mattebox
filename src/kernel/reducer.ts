@@ -342,12 +342,6 @@ function segmentedAt(
 }
 
 /**
- * Whether a completed request feeds the throughput estimate: only media of
- * the lead track (video where there is one, else audio). An audio segment
- * beside video, a text cue, or a playlist is a small transfer whose time
- * is latency, not bandwidth.
- */
-/**
  * The offset an append of media bytes takes. The first media segment to
  * land in an epoch settles it for every buffer: its presentation start
  * minus the decode time the probe read from its bytes, or the manifest's
@@ -392,9 +386,19 @@ function placeAppend(
   return { timeline: { ...timeline, periodOffsets, reconciled }, effects };
 }
 
+/**
+ * Whether a completed request feeds the throughput estimate: only media of
+ * the lead track (video where there is one, else audio). An audio segment
+ * beside video, a text cue, or a playlist is a small transfer whose time
+ * is latency, not bandwidth. So is an I-frame: counted, a scrub leaves an
+ * estimate far below the link's rate, and playback resumes in a low
+ * rendition.
+ */
 function samplesThroughput(state: KernelState, request: InflightRequest): boolean {
   const lead = state.tracks.active.get('video') ?? state.tracks.active.get('audio');
-  return lead === undefined ? request.renditionId === undefined : request.trackId === lead;
+  if (lead === undefined) return request.renditionId === undefined;
+  const track = findTrack(state.presentation, lead);
+  return request.trackId === lead && (track === null || !isTrick(track));
 }
 
 /**
@@ -1549,7 +1553,23 @@ function reduceFact(
         // empty rest needs no append, and counts none: the scheduler waits
         // for every counted append to end.
         const appends = msg.bytes.byteLength > 0 || matched.chunked !== true;
-        if (appends) effects.push({ kind: 'append', sbId: matched.sbId, data: msg.bytes });
+        const landed = findTrack(state.presentation, matched.trackId);
+        const iframe = matched.seq >= 0 && landed !== null && isTrick(landed);
+        // Firefox files a frame that starts up to two frame lengths after
+        // the frame appended last right behind that one, ahead of a frame
+        // the buffer holds between the two, and a seek to the new frame
+        // never ends. A scrub that goes back one slot and then forward two
+        // appends in that order, so each I-frame segment starts a coded
+        // frame group. The rest of a chunked segment continues its head.
+        const group = iframe && matched.chunked !== true;
+        if (appends) {
+          effects.push({
+            kind: 'append',
+            sbId: matched.sbId,
+            data: msg.bytes,
+            ...(group ? { group } : {}),
+          });
+        }
         const buffer = buffers.get(matched.sbId);
         if (buffer !== undefined) {
           const nextBuffers = new Map(buffers);
@@ -1574,8 +1594,7 @@ function reduceFact(
             ];
             // Where an I-frame is about to land, so the ranges the buffer
             // reports next gain media there and nowhere else.
-            const track = findTrack(state.presentation, matched.trackId);
-            if (appends && track !== null && isTrick(track)) {
+            if (appends && iframe) {
               landing = [...(landing ?? []), { start: entry.start, end: entry.end }];
             }
           }
