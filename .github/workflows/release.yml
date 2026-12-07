@@ -14,6 +14,15 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    # HUSKY=0 keeps the `prepare` script from installing the git hooks. It
+    # is set for the whole job, because the install is not the only step
+    # that runs `prepare`: `verify` packs the package, and packing runs it
+    # too. With the hooks installed, each push by semantic-release runs
+    # pre-push, which runs `pnpm run verify` again, and a failure there
+    # refuses the push in the middle of the release. The verify step below
+    # is the gate.
+    env:
+      HUSKY: '0'
     steps:
       - name: Mint the release bot token
         id: bot-token
@@ -40,13 +49,7 @@ jobs:
       - name: Update npm (trusted publishing needs npm 11.5.1 or later)
         run: npm install -g npm@^11.5.1
 
-      # HUSKY=0 keeps the `prepare` script from installing the git hooks.
-      # With the hooks installed, the push by @semantic-release/git runs
-      # pre-push, which runs `pnpm run verify` a second time, and a failure
-      # there refuses the release push. The verify step below is the gate.
       - name: Install dependencies
-        env:
-          HUSKY: '0'
         run: pnpm install --frozen-lockfile
 
       - name: Install browsers
