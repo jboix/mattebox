@@ -2,11 +2,14 @@ name: Draw charts
 
 # Dependabot changes only the manifest and the lockfile. A new version of a
 # build tool moves the built files by a few bytes, so the committed size
-# charts go stale and the Quality workflow fails on them.
+# charts go stale and the Quality workflow fails on them. A new version of
+# Biome leaves `biome.json` on the schema of the version before, and Biome
+# reports the mismatch on every run.
 #
-# This workflow draws the charts on Dependabot's branch and keeps them as an
-# artifact. It runs the updated dependencies, so it holds no secret and cannot
-# push. The Commit charts workflow takes the artifact from here and commits it.
+# This workflow draws the charts and runs `biome migrate` on Dependabot's
+# branch, and keeps the files as an artifact. It runs the updated
+# dependencies, so it holds no secret and cannot push. The Commit charts
+# workflow takes the artifact from here and commits it.
 on:
   push:
     branches:
@@ -19,7 +22,7 @@ concurrency:
 jobs:
   draw:
     # Only Dependabot's own pushes. The regen bot's commit lands on the same
-    # branch, and its charts are current by construction.
+    # branch, and its files are current by construction.
     if: github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -40,15 +43,20 @@ jobs:
         env:
           HUSKY: '0'
         run: pnpm install --frozen-lockfile
+      - name: Migrate the Biome config
+        run: pnpm exec biome migrate --write
       - name: Build
         run: pnpm run build
       - name: Draw the charts
         run: pnpm run size-chart
-      # Every chart, changed or not: the commit job compares them itself.
-      - name: Keep the charts
+      # Every file, changed or not: the commit job compares them itself. The
+      # artifact keeps the paths from the repository root.
+      - name: Keep the files
         uses: actions/upload-artifact@v7
         with:
-          name: charts
-          path: docs/*-chart-*.svg
+          name: regenerated
+          path: |
+            docs/*-chart-*.svg
+            biome.json
           if-no-files-found: error
           retention-days: 1

@@ -1,9 +1,10 @@
 name: Commit charts
 
-# The second half of the chart redraw on a Dependabot pull request. The Draw
-# charts workflow ran the updated dependencies and left the charts as an
-# artifact. This workflow commits them to Dependabot's branch as the chart
-# bot, a GitHub App that can write repository contents and nothing else.
+# The second half of the regeneration on a Dependabot pull request. The Draw
+# charts workflow ran the updated dependencies and left the size charts and
+# the migrated `biome.json` as an artifact. This workflow commits them to
+# Dependabot's branch as the regen bot, a GitHub App that can write
+# repository contents and nothing else.
 #
 # A push by the workflow's own GITHUB_TOKEN starts no workflow, so the Quality
 # check would never run on the new commit. A push by an app does start it.
@@ -11,7 +12,7 @@ name: Commit charts
 # A `workflow_run` workflow always runs the file on the default branch, and
 # the `regen` environment hands its secrets to `main` alone. A pull
 # request can therefore neither change these steps nor reach the app's key.
-# This job runs no code from the branch: it copies chart files and commits.
+# This job runs no code from the branch: it copies files and commits.
 on:
   workflow_run:
     workflows: ['Draw charts']
@@ -38,45 +39,46 @@ jobs:
       # To read the artifact of the Draw charts run.
       actions: read
     steps:
-      # The commit the charts were drawn from, not the branch's head: if
+      # The commit the files were made from, not the branch's head: if
       # Dependabot pushed again since, the push below is refused, and the
       # newer push has its own Draw charts run.
-      - name: Checkout the commit the charts were drawn from
+      - name: Checkout the commit the files were made from
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - name: Fetch the charts
+      - name: Fetch the files
         uses: actions/download-artifact@v8
         with:
-          name: charts
-          path: ${{ runner.temp }}/charts
+          name: regenerated
+          path: ${{ runner.temp }}/regenerated
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       # The artifact comes from a run of updated dependencies, so it is
-      # copied as data: each chart the repository already tracks is replaced
-      # by a regular file of the same name. No file is added or removed.
-      - name: Take the charts and nothing else
-        id: charts
+      # copied as data: `biome.json` and each chart the repository already
+      # tracks are replaced by a regular file of the same path. No file is
+      # added or removed.
+      - name: Take the charts and the Biome config, nothing else
+        id: files
         env:
-          DRAWN: ${{ runner.temp }}/charts
+          MADE: ${{ runner.temp }}/regenerated
         run: |
-          git ls-files -- 'docs/*-chart-*.svg' | while read -r chart; do
-            drawn="$DRAWN/$(basename "$chart")"
-            if [ ! -f "$drawn" ] || [ -L "$drawn" ]; then
-              echo "::error::the artifact has no regular file for $chart"
+          git ls-files -- 'docs/*-chart-*.svg' biome.json | while read -r file; do
+            made="$MADE/$file"
+            if [ ! -f "$made" ] || [ -L "$made" ]; then
+              echo "::error::the artifact has no regular file for $file"
               exit 1
             fi
-            cp -- "$drawn" "$chart"
+            cp -- "$made" "$file"
           done
-          if git diff --quiet -- docs; then
+          if git diff --quiet -- docs biome.json; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git diff --stat -- docs
+            git diff --stat -- docs biome.json
           fi
       - name: Mint the regen bot token
-        if: steps.charts.outputs.changed == 'true'
+        if: steps.files.outputs.changed == 'true'
         id: bot-token
         uses: actions/create-github-app-token@v3
         with:
@@ -84,9 +86,9 @@ jobs:
           private-key: ${{ secrets.REGEN_APP_PRIVATE_KEY }}
           permission-contents: write
       # `[dependabot skip]` lets Dependabot rebase over this commit. A rebase
-      # drops it, and the two workflows draw and commit the charts again.
+      # drops it, and the two workflows make and commit the files again.
       - name: Commit and push as the regen bot
-        if: steps.charts.outputs.changed == 'true'
+        if: steps.files.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.bot-token.outputs.token }}
           SLUG: ${{ steps.bot-token.outputs.app-slug }}
@@ -95,10 +97,10 @@ jobs:
           id="$(gh api "/users/${SLUG}[bot]" --jq .id)"
           git config user.name "${SLUG}[bot]"
           git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
-          git add --update -- docs
+          git add --update -- docs biome.json
           git commit --quiet \
-            -m "chore: redraw the size charts" \
-            -m "The dependency update moves the built files by a few bytes." \
-            -m "The charts are drawn again from this branch's build." \
+            -m "chore: regenerate the size charts and the Biome config" \
+            -m "The dependency update can move the built files by a few bytes or change the Biome version." \
+            -m "The files come from this branch's build and from biome migrate." \
             -m "[dependabot skip]"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
