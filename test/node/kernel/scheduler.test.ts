@@ -365,12 +365,22 @@ describe('a playhead within the tolerance before a segment boundary', () => {
     expect(fetchedAt(191.9, [{ start: 192.033333, end: 318.033333 }])).toEqual([]);
   });
 
-  it('with nothing buffered, fetches the next segment first, then the one under the playhead', () => {
-    expect(fetchedAt(191.757, [])).toEqual([33]);
-    // Segment 33 landed 0.276 s past the playhead.
-    expect(fetchedAt(191.757, [{ start: 192.033333, end: 198.033333 }])).toEqual([32]);
+  it('with nothing buffered, fetches the segment under the playhead first, then the next one', () => {
+    // The element ends its seek on media at the target. A buffer that
+    // starts after it would need a second seek into it.
+    expect(fetchedAt(191.757, [])).toEqual([32]);
+    expect(fetchedAt(191.999, [])).toEqual([32]);
+    // On the boundary itself the playhead is in the next segment.
+    expect(fetchedAt(192, [])).toEqual([33]);
+    // Segment 32 landed: the run goes on from its end.
+    expect(fetchedAt(191.757, [{ start: 186.033333, end: 192.033333 }])).toEqual([33]);
     // Both landed: the buffer covers the playhead and the run goes on.
     expect(fetchedAt(191.757, [{ start: 186.033333, end: 198.033333 }])).toEqual([34]);
+  });
+
+  it('with the next segment buffered too far ahead, fetches the one under the playhead', () => {
+    // Segment 33 is in the buffer and starts 0.276 s past the playhead.
+    expect(fetchedAt(191.757, [{ start: 192.033333, end: 198.033333 }])).toEqual([32]);
   });
 
   it('does not fetch the segment under the playhead again when the buffer received it', () => {

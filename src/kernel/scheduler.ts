@@ -207,20 +207,15 @@ export function schedule(input: ScheduleInput): ScheduleResult {
       target = input.liveWindow.start;
     }
 
-    let segment = segmentAtTime(track.rendition.segments, target + tolerance, track.period.start);
-    // The reach past the playhead skips a segment the playhead is at the
-    // very end of, for the media of the next one to start within the
-    // tolerance. Media that is buffered and starts later does not cover the
-    // playhead: no fetch would fill what lies before it, and a browser does
-    // not end a seek that far ahead of a range. The segment under the
-    // playhead is then the one to fetch.
-    if (
-      target === now &&
-      segment !== null &&
-      coveringSegment(track.ranges, segment, tolerance) !== null
-    ) {
-      segment = segmentAtTime(track.rendition.segments, now, track.period.start);
-    }
+    // The reach past the end of the buffer skips a segment the buffer
+    // already holds all but the tail of. With nothing buffered at the
+    // playhead there is no reach: the segment that holds the playhead comes
+    // first, so the element ends its seek on media. A buffer that starts
+    // after the playhead needs a second seek into it, and WebKit's
+    // GStreamer backend (WebKitGTK, WPE) fails a seek made while the first
+    // one still waits for its first media.
+    const reach = target === now ? 0 : tolerance;
+    let segment = segmentAtTime(track.rendition.segments, target + reach, track.period.start);
     // Media shorter than its playlist entry (an ad pod's last segment whose
     // audio was cut early, say) leaves a hole the run cannot cross, inside
     // or right after a segment already appended. Fetching that segment again
