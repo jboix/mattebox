@@ -40,27 +40,54 @@ and your machine must share a network.
 
 Run each check with each stream the platform decodes.
 
-| Check           | Pass when                                                                 |
-| --------------- | ------------------------------------------------------------------------- |
-| Start           | Video plays within 5 seconds of the button                                |
-| Steady playback | It plays 60 seconds, with no error and fewer than 10 dropped frames       |
-| Seek            | After "Seek to 60 %", it plays again within 3 seconds                     |
-| Quality         | "Lowest quality" shows the lowest height; "Automatic quality" climbs back |
-| Audio           | "Next audio track" changes the audio, where the stream has two            |
-| Live            | A live stream holds a steady latency for 60 seconds                       |
-| Low latency     | LL-DASH and LL-HLS stay under 5 seconds of latency                        |
-| Remote          | On a TV, the remote reaches every button and the video controls           |
+| Check           | Pass when                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| Start           | Video plays within 5 seconds of the button                                                                  |
+| Steady playback | It plays 60 seconds, with no error and fewer than 10 dropped frames                                         |
+| Seek            | After "Seek to 60 %", it plays again within 3 seconds                                                       |
+| Quality         | "Lowest quality" shows the lowest height; "Automatic quality" climbs back                                   |
+| Audio           | "Next audio track" changes the audio, where the stream has two                                              |
+| Live            | A live stream holds a steady latency for 60 seconds                                                         |
+| Low latency     | LL-DASH and LL-HLS stay under 5 seconds of latency                                                          |
+| Remote          | On a TV, the remote reaches every button and the video controls                                             |
+| Scan            | With a stream that has an I-frame track, "Scan at 4x" shows moving pictures, and "Normal speed" plays again |
+| I-frame failure | See below                                                                                                   |
 
 Note the platform table too: it records the codecs and key systems the
 device reports.
+
+### The I-frame failure check
+
+The engine leaves an I-frame track that fails and plays the normal stream
+([chapter 16](16-trick-play.md)). The check makes the track fail on the
+device, so the browser's own Media Source reports the failure.
+
+1. Play "HLS fMP4, Apple". The status reads "I-frame track available".
+2. Press "Scan at 4x".
+3. Press "Break the I-frame track". The page answers the next media
+   request of the scan with an init segment that holds an audio track
+   alone, which a video `SourceBuffer` refuses.
+
+Pass when all of these hold within 5 seconds:
+
+- The status lists one error that is not fatal, on the I-frame track.
+- "element error" reads "none".
+- The status reads "media source replaced 1 times since".
+- The video plays at normal speed from where the scan was.
+- "I-frame track" reads "not available", and "Scan at 4x" does nothing.
+
+Run it in Chrome on a desktop too. The automated suites run this failure
+in Playwright's Chromium, which has no H.264 decoder, so they say nothing
+about Chrome's H.264 path.
 
 ## Results
 
 Add a row per run. "Not run" means nobody has run the protocol on that
 device yet.
 
-| Date | Device                    | Runtime | Engine version | Start | Steady | Seek | Quality | Audio | Live | Low latency | Notes |
-| ---- | ------------------------- | ------- | -------------- | ----- | ------ | ---- | ------- | ----- | ---- | ----------- | ----- |
-| -    | Samsung, Tizen 6.0        | not run | -              | -     | -      | -    | -       | -     | -    | -           | -     |
-| -    | LG, webOS 6               | not run | -              | -     | -      | -    | -       | -     | -    | -           | -     |
-| -    | iPhone, iOS 17.1 or later | not run | -              | -     | -      | -    | -       | -     | -    | -           | -     |
+| Date | Device                    | Runtime | Engine version | Start | Steady | Seek | Quality | Audio | Live | Low latency | Scan | I-frame failure | Notes |
+| ---- | ------------------------- | ------- | -------------- | ----- | ------ | ---- | ------- | ----- | ---- | ----------- | ---- | --------------- | ----- |
+| -    | Samsung, Tizen 6.0        | not run | -              | -     | -      | -    | -       | -     | -    | -           | -    | -               | -     |
+| -    | LG, webOS 6               | not run | -              | -     | -      | -    | -       | -     | -    | -           | -    | -               | -     |
+| -    | iPhone, iOS 17.1 or later | not run | -              | -     | -      | -    | -       | -     | -    | -           | -    | -               | -     |
+| -    | Chrome on a desktop       | not run | -              | -     | -      | -    | -       | -     | -    | -           | -    | -               | -     |

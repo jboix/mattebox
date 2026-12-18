@@ -32,6 +32,11 @@
   <button type="button" id="auto">Automatic quality</button>
   <button type="button" id="audio">Next audio track</button>
 </div>
+<div>
+  <button type="button" id="scan">Scan at 4x</button>
+  <button type="button" id="normal">Normal speed</button>
+  <button type="button" id="break">Break the I-frame track</button>
+</div>
 <pre id="status"></pre>
 <h2>Platform</h2>
 <table id="platform"></table>
@@ -47,11 +52,44 @@
     ['LL-HLS, Mux', 'https://stream.mux.com/v69RSHhFelSm4701snP22dYz2jICy4E4FUyk02rW4gxRM.m3u8'],
   ];
   const video = document.getElementById('video');
-  const engine = mattebox.preset();
+  // The I-frame failure check. "Break the I-frame track" answers the next
+  // media request of a scan with an init segment that holds an audio track
+  // alone. A video SourceBuffer refuses it (Media Source Extensions, 3.5.7
+  // "Initialization Segment Received"), and the element ends with a decode
+  // error, as it does when a decoder refuses an I-frame.
+  let breaking = false;
+  let broken = 0;
+  let rebuilds = 0;
+  let audioInit = null;
+  fetch('../fixtures/segments/init-a.mp4')
+    .then((response) => response.arrayBuffer())
+    .then((bytes) => {
+      audioInit = bytes;
+    });
+  const scanning = () => engine.trick !== undefined && engine.trick.rate !== 1;
+  const fetchImpl = (url, init) => {
+    const playlist = /\.(m3u8|mpd)([?#]|$)/.test(url);
+    if (breaking && !playlist && audioInit !== null && scanning()) {
+      // One request. A browser that takes the init segment anyway refuses
+      // the video fragment that follows it.
+      breaking = false;
+      broken += 1;
+      return Promise.resolve(new Response(audioInit.slice(0), { status: 200 }));
+    }
+    return fetch(url, init);
+  };
+  const engine = mattebox.preset({ transport: { fetchImpl } });
   let errors = [];
   let audioIndex = 0;
   engine.on('error', (error) => {
-    errors.push(error.code + (error.fatal ? ' (fatal)' : ''));
+    errors.push(
+      error.code + (error.fatal ? ' (fatal)' : '') + (error.trackId ? ` on ${error.trackId}` : ''),
+    );
+  });
+  // The engine replaces the media source after a failure the element does
+  // not leave. The element then loads a new object URL.
+  video.addEventListener('loadstart', () => {
+    rebuilds += 1;
   });
   engine.attach(video);
 
@@ -62,6 +100,9 @@
     button.textContent = label;
     button.onclick = () => {
       errors = [];
+      breaking = false;
+      broken = 0;
+      rebuilds = 0;
       engine.load(url);
       video.play();
     };
@@ -87,6 +128,21 @@
     engine.tracks.select(tracks[audioIndex].id);
   };
 
+  document.getElementById('scan').onclick = () => {
+    // No optional chain: the page runs on Chromium 76.
+    const trick = engine.trick;
+    const ready = trick === undefined ? false : trick.available;
+    if (ready) trick.setRate(4);
+  };
+  document.getElementById('normal').onclick = () => {
+    if (scanning()) engine.trick.setRate(1);
+  };
+  document.getElementById('break').onclick = () => {
+    breaking = true;
+    // Counted from here, so the loads of the stream itself stay out.
+    rebuilds = 0;
+  };
+
   const ranges = (time) => {
     const out = [];
     for (let i = 0; i < time.length; i += 1) {
@@ -104,6 +160,9 @@
       `quality ${playing ? `${playing.height}p ${Math.round(playing.bitrate / 1000)} kb/s` : '-'}`,
       `latency ${live && live.latency !== null ? `${live.latency.toFixed(1)} s` : '-'}`,
       `dropped frames ${quality ? quality.droppedVideoFrames : '-'}`,
+      `I-frame track ${engine.trick === undefined ? 'no stage' : engine.trick.available ? 'available' : 'not available'}, rate ${engine.trick === undefined ? '-' : engine.trick.rate}`,
+      `I-frame failure ${breaking ? 'armed' : 'off'}, ${broken} requests broken, media source replaced ${rebuilds} times since`,
+      `element error ${video.error ? video.error.code : 'none'}`,
       `errors ${errors.length > 0 ? errors.join(', ') : 'none'}`,
     ].join('\n');
   }, 500);
