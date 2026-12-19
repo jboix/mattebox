@@ -465,6 +465,33 @@ function abortInflight(
   return [{ ...state, scheduling: { ...state.scheduling, inflight } }, effects];
 }
 
+/**
+ * Aborts the media requests a seek to `at` leaves behind. A track makes one
+ * request at a time, so a request for another place holds back the segment
+ * the seek waits for, and its bytes land where nothing plays. A request
+ * stays when its segment is where the track fetches next from `at`: under
+ * that position, or at the end of what is buffered from there. An init
+ * segment stays: its rendition needs it at any position.
+ */
+function abortPassed(state: KernelState, at: number): readonly [KernelState, readonly Effect[]] {
+  const effects: Effect[] = [];
+  const inflight = new Map(state.scheduling.inflight);
+  for (const [token, request] of state.scheduling.inflight) {
+    const { segmentStart, segmentDuration } = request;
+    if (segmentStart === undefined || segmentDuration === undefined) continue;
+    const ranges =
+      request.sbId !== undefined
+        ? (state.buffers.get(request.sbId)?.ranges ?? [])
+        : (state.cues.get(request.trackId) ?? []);
+    const next = bufferedEndFrom(ranges, at, GAP_TOLERANCE);
+    if (next + GAP_TOLERANCE >= segmentStart && next < segmentStart + segmentDuration) continue;
+    effects.push({ kind: 'abort', token });
+    inflight.delete(token);
+  }
+  if (effects.length === 0) return [state, []];
+  return [{ ...state, scheduling: { ...state.scheduling, inflight } }, effects];
+}
+
 function reduceCommand(
   state: KernelState,
   msg: Command,
@@ -1984,9 +2011,13 @@ function reduceFact(
       // moves into it now. No append is on its way to move it later, and
       // Chrome and WebKit wait at such a seek.
       const to = seekIntoBuffered(state.buffers, msg.to);
+      // A page that writes `currentTime` gets what the SEEK command gives:
+      // the requests for the place it left end here. The scheduling pass
+      // that follows this fact then fetches for the new position at once.
+      const [kept, aborts] = abortPassed(state, to ?? msg.to);
       return [
         {
-          ...state,
+          ...kept,
           lifecycle: { phase },
           // What a buffer received describes one run of appends: a segment
           // that left nothing as the first of a run can land whole after
@@ -1996,10 +2027,10 @@ function reduceFact(
           // A segment that shows no range in its slot then loads again, and
           // that fetch answers the seek. The breaker counts from here, or a
           // page that seeks to one place six times would end playback.
-          scheduling: clearRepeat(state.scheduling),
+          scheduling: clearRepeat(kept.scheduling),
           playback: { ...state.playback, currentTime: to ?? msg.to, seeking: true },
         },
-        to === null ? [] : [{ kind: 'seekElement', to }],
+        to === null ? aborts : [...aborts, { kind: 'seekElement', to }],
       ];
     }
 

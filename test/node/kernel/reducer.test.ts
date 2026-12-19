@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Effect, KernelState, SliceReducer } from '../../../src/index.js';
+import type { Effect, InflightRequest, KernelState, SliceReducer } from '../../../src/index.js';
 import { createReducer, initialState, isCommand } from '../../../src/kernel/reducer.js';
 import { deepFreeze, readyStateWithInflight, vodFixture } from './helpers.js';
 
@@ -163,6 +163,58 @@ describe('lifecycle', () => {
     };
     expect(ready(dry, vodFixture).quality.active).toBe('v-1');
     expect(ready(live, adFixture()).quality.active).toBe('ad-v');
+  });
+});
+
+describe('a seek the element reports, with a fetch in flight', () => {
+  const media = (seq: number): InflightRequest => ({
+    token: `t${seq}`,
+    trackId: 'v',
+    seq,
+    url: `https://cdn.example/v/${seq}.m4s`,
+    sbId: 'sb-v',
+    renditionId: 'v-1',
+    segmentStart: seq * 4,
+    segmentDuration: 4,
+  });
+  const aborted = (fx: readonly Effect[]): readonly Effect[] =>
+    fx.filter((effect) => effect.kind === 'abort');
+
+  it('aborts the request for the place the playhead left', () => {
+    // The page wrote `currentTime`: no SEEK command came first.
+    const [state, fx] = reduce(frozen(readyStateWithInflight([media(0)])), {
+      type: 'SEEKING',
+      to: 100,
+    });
+    expect(aborted(fx)).toEqual([{ kind: 'abort', token: 't0' }]);
+    expect(state.scheduling.inflight.has('t0')).toBe(false);
+  });
+
+  it('keeps the request whose segment holds the new position', () => {
+    const [state, fx] = reduce(frozen(readyStateWithInflight([media(25)])), {
+      type: 'SEEKING',
+      to: 101,
+    });
+    expect(aborted(fx)).toEqual([]);
+    expect(state.scheduling.inflight.has('t25')).toBe(true);
+  });
+
+  it('keeps the request at the end of what is buffered from the new position', () => {
+    const state = readyStateWithInflight([media(27)]);
+    const buffered: KernelState = {
+      ...state,
+      buffers: new Map([
+        ['sb-v', { codecs: 'avc1.64001f', ranges: [{ start: 100, end: 108 }], pendingAppends: 0 }],
+      ]),
+    };
+    const [, fx] = reduce(frozen(buffered), { type: 'SEEKING', to: 102 });
+    expect(aborted(fx)).toEqual([]);
+  });
+
+  it('keeps an init segment, which its rendition needs at any position', () => {
+    const init: InflightRequest = { token: 't1', trackId: 'v', seq: -1, url: 'u', sbId: 'sb-v' };
+    const [, fx] = reduce(frozen(readyStateWithInflight([init])), { type: 'SEEKING', to: 100 });
+    expect(aborted(fx)).toEqual([]);
   });
 });
 
