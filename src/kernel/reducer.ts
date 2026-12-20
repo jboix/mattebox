@@ -2349,10 +2349,14 @@ function driveScheduling(state: KernelState, hooks: ReducerHooks, cfg: KernelCon
   // The lead buffer settles each epoch's offset: video when the
   // presentation has it, else audio. Its init and media requests count as
   // pending, so a companion track cannot settle the epoch from its own
-  // bytes while the lead is still on its way there.
+  // bytes while the lead is still on its way there. So does an append on
+  // the lead buffer that has not ended: the lead asks for nothing until it
+  // does, and an init append of the companion that ends first would let
+  // the companion go ahead of it.
   const leadSbId = sbIdFor(state.tracks.active.has('video') ? 'video' : 'audio');
   const leadPending =
     initFetches.some((pending) => pending.sbId === leadSbId) ||
+    (state.buffers.get(leadSbId)?.pendingAppends ?? 0) > 0 ||
     [...state.scheduling.inflight.values()].some((request) => request.sbId === leadSbId);
   const vodDuration = state.presentation.isLive ? undefined : state.presentation.duration;
   const result = schedule({

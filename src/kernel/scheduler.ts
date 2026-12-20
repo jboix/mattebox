@@ -71,7 +71,7 @@ export interface ScheduleInput {
   readonly leadSbId?: SbId;
   /** The epochs already settled, by name. */
   readonly reconciled?: ReadonlyMap<string, number>;
-  /** True while the lead track has an init or media request in flight, or one about to be issued. */
+  /** True while the lead track has an init or media request in flight, one about to be issued, or an append that has not ended. */
   readonly leadPending?: boolean;
 }
 

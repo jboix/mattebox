@@ -78,6 +78,34 @@ describe('epoch reconciliation from the bytes', () => {
     expect(afterAudio.timeline.periodOffsets.get('sb:audio')).toBe(-VIDEO_START);
   });
 
+  it('holds the companion while an append on the lead buffer has not ended', () => {
+    const reduce = createReducer([], undefined, { timeProbe: () => null });
+    const { state } = ready(reduce);
+    // Both init segments arrived and are being appended. Nothing is in
+    // flight, and the lead has not asked for its first media segment yet.
+    const appending: KernelState = {
+      ...state,
+      scheduling: { ...state.scheduling, inflight: new Map() },
+      buffers: new Map(
+        [...state.buffers].map(([sbId, buffer]) => [sbId, { ...buffer, pendingAppends: 1 }]),
+      ),
+    };
+    // The audio append ends first. Audio must not settle the epoch.
+    const [afterAudio, audioFx] = reduce(deepFreeze(structuredClone(appending)), {
+      type: 'SOURCEBUFFER_UPDATEEND',
+      sbId: 'sb:audio',
+      ranges: [],
+    });
+    expect(fetches(audioFx)).toEqual([]);
+    // The video append ends: the lead goes, and audio still waits for it.
+    const [, videoFx] = reduce(deepFreeze(structuredClone(afterAudio)), {
+      type: 'SOURCEBUFFER_UPDATEEND',
+      sbId: 'sb:video',
+      ranges: [],
+    });
+    expect(fetches(videoFx).map((token) => token.split(':')[1])).toEqual(['v']);
+  });
+
   it('a later segment of a settled epoch changes nothing, whatever its own reading says', () => {
     const reduce = createReducer([], undefined, { timeProbe: () => null });
     const { state } = ready(reduce);
