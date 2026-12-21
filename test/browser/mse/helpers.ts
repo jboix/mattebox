@@ -158,11 +158,11 @@ ${
 }`;
   const media = `#EXTM3U
 #EXT-X-VERSION:6
-#EXT-X-TARGETDURATION:4
+#EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:0
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-MAP:URI="${segment(profile.init)}"
-#EXTINF:4.0,
+#EXTINF:2.0,
 ${segment(profile.seg)}
 #EXT-X-ENDLIST
 `;

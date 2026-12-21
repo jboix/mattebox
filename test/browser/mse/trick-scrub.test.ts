@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mattebox } from '../../../src/index.js';
 import hlsCmaf from '../../../src/protocols/hls-cmaf/index.js';
 import trickPlay from '../../../src/stages/trick-play/index.js';
+import type { TraceEntry } from '../../../src/types/kernel.js';
 import { inMemoryHls, pickVideoProfile, waitFor } from './helpers.js';
 
 const profile = pickVideoProfile();
@@ -15,18 +16,45 @@ const ORIGIN = 'https://scrub.test';
 
 const segment = (name: string) => new URL(`../../fixtures/segments/${name}`, import.meta.url).href;
 
-/** An I-frame playlist of one 4 s entry, the whole fixture segment. */
+/** An I-frame playlist of one 2 s entry, the whole fixture segment. */
 const IFRAMES = `#EXTM3U
 #EXT-X-VERSION:6
-#EXT-X-TARGETDURATION:4
+#EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:0
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-I-FRAMES-ONLY
 #EXT-X-MAP:URI="${segment(profile?.init ?? '')}"
-#EXTINF:4.0,
+#EXTINF:2.0,
 ${segment(profile?.seg ?? '')}
 #EXT-X-ENDLIST
 `;
+
+/** What the element holds and the last messages of the trace, for the message of a wait that timed out. */
+function held(el: HTMLVideoElement, trace: readonly TraceEntry[]): string {
+  const buffered: string[] = [];
+  for (let i = 0; i < el.buffered.length; i += 1) {
+    buffered.push(`${el.buffered.start(i)}-${el.buffered.end(i)}`);
+  }
+  const story = trace
+    .filter(({ msg }) => msg.type !== 'TIME_UPDATE')
+    .slice(-40)
+    .map(({ msg, effects }) => {
+      const time =
+        'to' in msg ? ` at ${String(msg.to)}` : 'at' in msg ? ` at ${String(msg.at)}` : '';
+      const ranges = 'ranges' in msg ? ` ${JSON.stringify(msg.ranges)}` : '';
+      return [msg.type, ...effects.map((effect) => effect.kind)].join(' ') + ranges + time;
+    });
+  return JSON.stringify({
+    currentTime: el.currentTime,
+    paused: el.paused,
+    seeking: el.seeking,
+    ended: el.ended,
+    readyState: el.readyState,
+    error: el.error?.code ?? null,
+    buffered,
+    story,
+  });
+}
 
 let stop: (() => Promise<void>) | null = null;
 
@@ -89,7 +117,18 @@ describe('scrubbing on a media element', () => {
 
       // Ended on the last position, nothing is left waiting behind it.
       trick.scrubEnd(last);
-      await waitFor(() => !el.paused && el.currentTime > last, 'playback to go on', 20_000);
+      try {
+        // The stream ends half a second after the last position, and an
+        // element that ends reports paused.
+        await waitFor(
+          () => (!el.paused || el.ended) && el.currentTime > last,
+          'playback to go on',
+          20_000,
+        );
+      } catch (error) {
+        // The label does not say which part of the condition stayed false.
+        throw new Error(`${(error as Error).message}: ${held(el, engine.stats.trace())}`);
+      }
       expect(heard()).toEqual([asked[0], last]);
       expect(engine.error).toBeNull();
     },

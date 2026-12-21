@@ -29,19 +29,19 @@ interface Report {
 }
 
 /**
- * An I-frame playlist of one 4 s entry: an init segment and a resource.
+ * An I-frame playlist of one 2 s entry: an init segment and a resource.
  * The entry is the whole resource: a fragment the stage fits to its slot
  * by keeping its key frames.
  */
 function iframes(init: string, resource: string): string {
   return `#EXTM3U
 #EXT-X-VERSION:6
-#EXT-X-TARGETDURATION:4
+#EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:0
 #EXT-X-PLAYLIST-TYPE:VOD
 #EXT-X-I-FRAMES-ONLY
 #EXT-X-MAP:URI="${init}"
-#EXTINF:4.0,
+#EXTINF:2.0,
 ${resource}
 #EXT-X-ENDLIST
 `;
@@ -266,14 +266,22 @@ function scrubSeek({ engine }: Session, time: number): { readonly endedAt?: numb
   return {};
 }
 
+/**
+ * The element plays, or it played to the end. The stream lasts two seconds,
+ * and an element that ends reports paused.
+ */
+function playing(el: HTMLVideoElement): boolean {
+  return !el.paused || el.ended;
+}
+
 /** The drag in progress ends at `time`, and playback goes on from there. */
 async function endScrubAt({ el, engine, trick, until }: Session, time: number): Promise<void> {
   expect(trick.scrubbing).toBe(true);
   trick.scrubTo(time);
   trick.scrubEnd(time);
   expect(trick.scrubbing).toBe(false);
-  await until(() => !el.paused && el.currentTime > time + 0.3, 'playback to go on');
-  expect(el.currentTime).toBeLessThan(time + 1);
+  await until(() => playing(el) && el.currentTime > time + 0.3, 'playback to go on');
+  expect(el.currentTime).toBeLessThanOrEqual(time + 1);
   expect(el.error).toBeNull();
   expect(engine.error).toBeNull();
   // The next drag has no I-frame track: the page seeks instead.
@@ -383,7 +391,7 @@ describe('an I-frame track that fails while it shows', () => {
       expect(rebuilds()).toBe(0);
       expect(el.playbackRate).toBe(1);
       const at = el.currentTime;
-      await until(() => !el.paused && el.currentTime > at + 0.3, 'playback to go on');
+      await until(() => playing(el) && el.currentTime > at + 0.3, 'playback to go on');
       expect(el.error).toBeNull();
       expect(() => trick.setRate(4)).toThrow('no I-frame track');
       await stop();
