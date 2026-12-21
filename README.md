@@ -125,6 +125,7 @@ segments, `-drm` for protected content.
 ## Documentation
 
 - [Guide](docs/guide/README.md): how to use the engine, one chapter per topic.
+- [mattebox.ch](https://mattebox.ch/docs/engine/): the guide on the website, one version per release.
 - [Architecture](docs/architecture.md): how the engine is built, how a stage plugs in, and the decisions behind it.
 - [Stability](docs/stability.md): what you can rely on before 1.0, and what 1.0 promises.
 - [Playground](https://engine.mattebox.ch/): try streams and stages in the browser.
