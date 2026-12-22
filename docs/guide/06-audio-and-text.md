@@ -181,6 +181,9 @@ picking in the browser's caption menu selects in the engine. Turning
 captions off there deselects. Listen for `tracks:selected` to update your
 own menu.
 
+Each one is a `<track>` child of the element. The engine removes it when you
+load another source or detach.
+
 ## TTML subtitles
 
 `text-ttml` reads TTML in the IMSC1 Text Profile, which covers EBU-TT-D. It

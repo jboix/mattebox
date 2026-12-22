@@ -11,7 +11,7 @@
 import type { Track } from '../../types/ir.js';
 import type { StageContext } from '../../types/stage.js';
 import { syncNativeTracks } from './native-sync.js';
-import { adoptTextTrack, emptyTextTrack } from './text-track-sink.js';
+import { createNativeTrack, type NativeTrack } from './text-track-sink.js';
 
 // A minimal VTTCue view; the DOM lib's shape without pulling it in here.
 type CueCtor = new (start: number, end: number, text: string) => TextTrackCue;
@@ -31,8 +31,9 @@ export function vttCue(start: number, end: number, text: string): TextTrackCue |
 /** Wires a caption format's channels to tracks. `prefix` names added tracks, as `cea608:CC1`. */
 export function inbandCaptions(ctx: StageContext, mime: string, prefix: string): InbandCaptions {
   const element = ctx.element;
-  const natives = new Map<string, TextTrack>();
+  const natives = new Map<string, NativeTrack>();
   const adding = new Set<string>();
+  let sourceId: string | null = null;
 
   function declared(): Track[] {
     const out: Track[] = [];
@@ -48,24 +49,34 @@ export function inbandCaptions(ctx: StageContext, mime: string, prefix: string):
   }
 
   /** The channel's native track, created on first need. Hidden keeps cues arriving and removable. */
-  function ensureNative(channel: string): TextTrack {
+  function ensureNative(channel: string): NativeTrack {
     let native = natives.get(channel);
     if (native === undefined) {
-      native = adoptTextTrack(element, 'captions', channel, captionTrack(channel)?.lang);
-      native.mode = 'hidden';
+      native = createNativeTrack(element, 'captions', channel, captionTrack(channel)?.lang);
       natives.set(channel, native);
     }
     return native;
+  }
+
+  function removeAll(): void {
+    for (const native of natives.values()) native.remove();
+    natives.clear();
   }
 
   const stopSync = syncNativeTracks(ctx, {
     tracks: () => declared().filter((track) => track.instreamId !== undefined),
     native: (track, create) => {
       const channel = track.instreamId as string;
-      return natives.get(channel) ?? (create ? ensureNative(channel) : null);
+      return (natives.get(channel) ?? (create ? ensureNative(channel) : null))?.track ?? null;
     },
     idle: 'hidden',
     before() {
+      const id = ctx.getState().presentation?.id ?? null;
+      if (id !== sourceId) {
+        // The channels of the last source are not the new one's.
+        sourceId = id;
+        removeAll();
+      }
       // A new source has no added track until its own first cue.
       for (const channel of [...adding]) {
         if (captionTrack(channel) === null) adding.delete(channel);
@@ -95,15 +106,11 @@ export function inbandCaptions(ctx: StageContext, mime: string, prefix: string):
         }
       }
       const target = ensureNative(channel);
-      for (const cue of cues) target.addCue(cue);
+      for (const cue of cues) target.add(cue);
     },
     dispose() {
       stopSync();
-      for (const native of natives.values()) {
-        emptyTextTrack(native);
-        native.mode = 'disabled';
-      }
-      natives.clear();
+      removeAll();
     },
   };
 }

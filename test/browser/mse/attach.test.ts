@@ -34,6 +34,16 @@ describe('attach', () => {
     stack.controller.detach();
   });
 
+  it('keeps the track children, and removes the others', () => {
+    const stack = createStack();
+    const track = document.createElement('track');
+    stack.el.append('No video here', track, document.createElement('p'));
+    stack.controller.attach(stack.el);
+    expect([...stack.el.childNodes]).toEqual([track]);
+    stack.controller.detach();
+    expect([...stack.el.childNodes]).toEqual([track]);
+  });
+
   it('refuses an element that already has a source', () => {
     const stack = createStack();
     stack.el.src = 'https://cdn.example/existing.mp4';

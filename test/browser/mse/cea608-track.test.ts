@@ -186,6 +186,19 @@ describe('text-cea608 makes in-band captions a selectable text track', () => {
     expect(caption(h.element)?.cues?.length).toBe(2);
   });
 
+  it('takes the caption track of the last source off the element for a new one', () => {
+    const h = install([SUBS]);
+    popOn(1, 3);
+    expect(caption(h.element)).toBeDefined();
+    h.presentation = {
+      ...h.presentation,
+      id: 'next',
+      periods: [{ id: 'p0', start: 0, tracks: [SUBS] }],
+    };
+    h.emit('tracks:changed', {});
+    expect(caption(h.element)).toBeUndefined();
+  });
+
   it('with text-webvtt: selecting captions leaves the WebVTT track off, and back', async () => {
     const h = install([SUBS, DECLARED], [textWebvtt, textCea608]);
     h.dispatched.length = 0;

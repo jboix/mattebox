@@ -47,43 +47,59 @@ describe('cue sinks', () => {
     expect(el.textTracks.length).toBe(1);
   });
 
-  it('a second sink on the same element adopts the native track instead of duplicating it', () => {
+  it('retire takes a track off the element; dispose takes them all, idempotently', () => {
     const el = document.createElement('video');
-    const first = createTextTrackSink({ element: el });
-    first.handleEmitCues('t-de', [{ start: 1, end: 2, text: 'old' }]);
-    first.declare('t-de').mode = 'disabled';
-
-    const second = createTextTrackSink({ element: el });
-    const adopted = second.declare('t-de');
-    expect(el.textTracks.length).toBe(1);
-    expect(adopted).toBe(first.nativeTrack('t-de'));
-    expect(adopted.mode).toBe('hidden');
-    expect(adopted.cues?.length).toBe(0);
-  });
-
-  it('retire empties and disables a track; dispose retires them all, idempotently', () => {
-    const el = document.createElement('video');
+    const page = el.addTextTrack('subtitles', 'From the page');
     const sink = createTextTrackSink({ element: el });
+    const labels = (): string[] => [...el.textTracks].map((t) => t.label).sort();
     sink.handleEmitCues('t-de', [{ start: 1, end: 2, text: 'eins' }]);
     sink.handleEmitCues('t-fr', [{ start: 1, end: 2, text: 'un' }]);
     sink.declare('t-de').mode = 'showing';
     expect(sink.trackIds()).toEqual(['t-de', 't-fr']);
 
     sink.retire('t-de');
-    const de = [...el.textTracks].find((t) => t.label.endsWith(':t-de')) as TextTrack;
-    expect(de.mode).toBe('disabled');
-    de.mode = 'hidden';
-    expect(de.cues?.length).toBe(0);
+    expect(labels()).toEqual(['From the page', 'mattebox:t-fr']);
     expect(sink.trackIds()).toEqual(['t-fr']);
     expect(sink.nativeTrack('t-de')).toBeNull();
 
     sink.dispose();
     sink.dispose();
     expect(sink.trackIds()).toEqual([]);
-    const fr = [...el.textTracks].find((t) => t.label.endsWith(':t-fr')) as TextTrack;
-    expect(fr.mode).toBe('disabled');
-    // The element keeps both native tracks; they are just empty and off.
-    expect(el.textTracks.length).toBe(2);
+    expect([...el.textTracks]).toEqual([page]);
+    expect(el.querySelector('track')).toBeNull();
+  });
+
+  it('keeps the cues added before the file of the track loads, without the ones cleared', async () => {
+    const el = document.createElement('video');
+    const sink = createTextTrackSink({ element: el });
+    const track = sink.declare('t-de');
+    const loaded = new Promise((resolve) => {
+      el.querySelector('track')?.addEventListener('load', resolve, { once: true });
+    });
+    sink.handleEmitCues('t-de', [
+      { start: 1, end: 2, text: 'eins' },
+      { start: 3, end: 4, text: 'zwei' },
+      { start: 5, end: 6, text: 'drei' },
+    ]);
+    sink.clear('t-de', 0, 2.5);
+    await loaded;
+    const texts = (): string[] => [...(track.cues ?? [])].map((cue) => (cue as VTTCue).text);
+    expect(texts()).toEqual(['zwei', 'drei']);
+    sink.clear('t-de', 0, 4.5);
+    expect(texts()).toEqual(['drei']);
+  });
+
+  it('keeps the cues of a track that is disabled at once and shown later', async () => {
+    const el = document.createElement('video');
+    const sink = createTextTrackSink({ element: el });
+    const track = sink.declare('t-de');
+    track.mode = 'disabled';
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    track.mode = 'showing';
+    sink.handleEmitCues('t-de', [{ start: 1, end: 2, text: 'eins' }]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(track.cues?.length).toBe(1);
+    expect(track.mode).toBe('showing');
   });
 
   it('a parser turns accepted bytes into an emitCues effect', () => {

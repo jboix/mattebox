@@ -34,9 +34,8 @@ export interface CueSink<C extends CueContentType> extends Sink<C> {
   /** Every trackId with a native track. */
   trackIds(): readonly TrackId[];
   /**
-   * Releases one track: its cues go, its mode ends disabled, and the sink
-   * forgets it. The native track itself stays on the element, empty, since
-   * the element has no way to remove one; a later declare adopts it.
+   * Releases one track: the native track leaves the element with its cues,
+   * and the sink forgets it.
    */
   retire(trackId: TrackId): void;
   /** Retires every track. The teardown path; idempotent. */
@@ -44,7 +43,7 @@ export interface CueSink<C extends CueContentType> extends Sink<C> {
 }
 
 interface TrackEntry {
-  readonly textTrack: TextTrack;
+  readonly native: NativeTrack;
   coverage: TimeRange[];
   readonly ids: Set<string>;
 }
@@ -104,35 +103,85 @@ function mergeRange(coverage: TimeRange[], added: TimeRange): TimeRange[] {
   return merged.sort((a, b) => a.start - b.start);
 }
 
-/** Empties a native track. `cues` reads null while disabled; hidden makes them removable. */
-export function emptyTextTrack(textTrack: TextTrack): void {
-  textTrack.mode = 'hidden';
-  const { cues } = textTrack;
-  if (cues === null) return;
-  for (let i = cues.length - 1; i >= 0; i -= 1) {
-    const cue = cues[i];
-    if (cue !== undefined) textTrack.removeCue(cue);
-  }
+/** A native text track the engine made, and can take off the element again. */
+export interface NativeTrack {
+  readonly track: TextTrack;
+  add(cue: TextTrackCue): void;
+  drop(cue: TextTrackCue): void;
+  /** Drops every cue. */
+  empty(): void;
+  /** Takes the track off the element. Idempotent. */
+  remove(): void;
 }
 
 /**
- * A native track of this kind and label on the element, emptied, or a new
- * one. The element has no removeTextTrack, so a previous attach on the same
- * element (a rebuild, an element swap back) leaves its tracks behind;
- * adopting one keeps the browser's caption menu free of duplicates.
+ * Adds a native track to the element, `hidden`. The track is a `<track>`
+ * child, because the element cannot remove a track from `addTextTrack`: it
+ * would stay in the caption menu of the next source, empty.
+ *
+ * The file is an empty WebVTT. Chromium can leave a track without `src` out
+ * of its caption menu, and Safari flashes when such a track is shown.
+ * Chromium and WebKit drop the cues a track holds when its file loads, so
+ * the cues added before that are added again after it.
  */
-export function adoptTextTrack(
+export function createNativeTrack(
   element: HTMLMediaElement,
   kind: TextTrackKind,
   label: string,
-  lang?: string,
-): TextTrack {
-  for (const existing of element.textTracks) {
-    if (existing.kind !== kind || existing.label !== label) continue;
-    emptyTextTrack(existing);
-    return existing;
+  lang = '',
+): NativeTrack {
+  const node = element.ownerDocument.createElement('track');
+  node.kind = kind;
+  node.label = label;
+  node.srclang = lang;
+  node.src = 'data:text/vtt,WEBVTT';
+  element.appendChild(node);
+  const { track } = node;
+  // A mode set by script keeps the browser from choosing the track itself.
+  track.mode = 'hidden';
+
+  /** The cues added before the file settled; null from then on. */
+  let early: Set<TextTrackCue> | null = new Set();
+  const settle = (): void => {
+    const cues = early;
+    early = null;
+    if (cues !== null) for (const cue of cues) track.addCue(cue);
+  };
+  // `error` is a page whose policy blocks `data:` files. The track works the same.
+  node.addEventListener('load', settle);
+  node.addEventListener('error', settle);
+
+  function empty(): void {
+    early?.clear();
+    const { mode } = track;
+    // `cues` reads null while disabled.
+    if (mode === 'disabled') track.mode = 'hidden';
+    const { cues } = track;
+    for (let i = (cues?.length ?? 0) - 1; i >= 0; i -= 1) {
+      track.removeCue(cues?.[i] as TextTrackCue);
+    }
+    if (mode === 'disabled') track.mode = mode;
   }
-  return element.addTextTrack(kind, label, lang);
+
+  return {
+    track,
+    add(cue) {
+      early?.add(cue);
+      track.addCue(cue);
+    },
+    drop(cue) {
+      early?.delete(cue);
+      // The load of the file may have dropped it already.
+      if (cue.track === track) track.removeCue(cue);
+    },
+    empty,
+    remove() {
+      empty();
+      early = null;
+      track.mode = 'disabled';
+      node.remove();
+    },
+  };
 }
 
 export function createCueSink<C extends CueContentType>(
@@ -145,21 +194,19 @@ export function createCueSink<C extends CueContentType>(
   function retire(trackId: TrackId): void {
     const entry = tracks.get(trackId);
     if (entry === undefined) return;
-    emptyTextTrack(entry.textTrack);
-    entry.textTrack.mode = 'disabled';
+    entry.native.remove();
     tracks.delete(trackId);
   }
 
   function ensure(trackId: TrackId): TrackEntry {
     let entry = tracks.get(trackId);
     if (entry === undefined) {
-      const textTrack = adoptTextTrack(
+      const native = createNativeTrack(
         deps.element,
         kind,
         `${deps.label ?? 'mattebox'}:${trackId}`,
       );
-      textTrack.mode = 'hidden';
-      entry = { textTrack, coverage: [], ids: new Set() };
+      entry = { native, coverage: [], ids: new Set() };
       tracks.set(trackId, entry);
     }
     return entry;
@@ -189,12 +236,12 @@ export function createCueSink<C extends CueContentType>(
       // the returned effect list is empty by design.
       const entry = tracks.get(trackId);
       if (entry === undefined) return [];
-      const { cues } = entry.textTrack;
+      const { cues } = entry.native.track;
       if (cues !== null) {
         for (let i = cues.length - 1; i >= 0; i -= 1) {
           const cue = cues[i];
           if (cue !== undefined && cue.startTime >= start && cue.endTime <= end) {
-            entry.textTrack.removeCue(cue);
+            entry.native.drop(cue);
             if (cue.id !== '') entry.ids.delete(cue.id);
           }
         }
@@ -226,14 +273,14 @@ export function createCueSink<C extends CueContentType>(
         // A parser's raw form (TTML styles, ID3 frames), for a page that reads more than the text.
         if (cue.payload !== undefined)
           (vtt as unknown as { payload: unknown }).payload = cue.payload;
-        entry.textTrack.addCue(vtt);
+        entry.native.add(vtt);
       }
     },
     declare(trackId) {
-      return ensure(trackId).textTrack;
+      return ensure(trackId).native.track;
     },
     nativeTrack(trackId) {
-      return tracks.get(trackId)?.textTrack ?? null;
+      return tracks.get(trackId)?.native.track ?? null;
     },
     trackIds() {
       return [...tracks.keys()];

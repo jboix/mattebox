@@ -310,7 +310,11 @@ export function createMseController(options: MseControllerOptions): MseControlle
     // Reset the resource selection algorithm so MSE attachment cannot race
     // a previous load.
     el.removeAttribute('src');
-    while (el.firstChild) el.removeChild(el.firstChild);
+    // A `<track>` takes no part in the selection. The text sinks and the page
+    // still use theirs: a reset attaches again with the tracks in place.
+    for (const child of [...el.childNodes]) {
+      if (child.nodeName !== 'TRACK') el.removeChild(child);
+    }
     el.load();
 
     const airplay = options_.airplay;

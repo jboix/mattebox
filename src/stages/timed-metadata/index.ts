@@ -23,7 +23,7 @@ import { registerMetadataConsumer } from '../../containers/metadata.js';
 import { findBox, trackTimescales } from '../../containers/mp4-box/index.js';
 import { scte35Summary } from '../../containers/scte35.js';
 import { bytesToHex } from '../../kernel/base64.js';
-import { adoptTextTrack, emptyTextTrack } from '../../kernel/sinks/text-track-sink.js';
+import { createNativeTrack, type NativeTrack } from '../../kernel/sinks/text-track-sink.js';
 import type { Presentation } from '../../types/ir.js';
 import type { MetadataEvent } from '../../types/metadata.js';
 import type { SegmentMeta } from '../../types/sink.js';
@@ -200,7 +200,7 @@ export default function timedMetadata(): Stage {
       let sorted: MetadataEvent[] = [];
       let seen: Presentation | null = null;
       let sourceId: string | null = null;
-      let native: TextTrack | null = null;
+      let native: NativeTrack | null = null;
       const cues = new Map<string, TextTrackCue>();
       const active = new Set<string>();
       let lastTime = 0;
@@ -212,7 +212,7 @@ export default function timedMetadata(): Stage {
         sorted = [];
         active.clear();
         cues.clear();
-        if (native !== null) emptyTextTrack(native);
+        native?.empty();
       }
 
       /** Rebuilds the list when the IR changed; emits `metadata:added` for new or changed records. */
@@ -256,22 +256,19 @@ export default function timedMetadata(): Stage {
       function mirror(before: ReadonlyMap<string, string>): void {
         const VttCue = (globalThis as { VTTCue?: CueCtor }).VTTCue;
         if (VttCue === undefined) return;
-        if (native === null) {
-          native = adoptTextTrack(element, 'metadata', 'metadata');
-          native.mode = 'hidden';
-        }
+        native ??= createNativeTrack(element, 'metadata', 'metadata');
         const current = new Set(sorted.map((event) => event.id));
         for (const [id, cue] of cues) {
           const event = current.has(id) ? sorted.find((e) => e.id === id) : undefined;
           if (event !== undefined && before.get(id) === signature(event)) continue;
-          native.removeCue(cue);
+          native.drop(cue);
           cues.delete(id);
         }
         for (const event of sorted) {
           if (cues.has(event.id)) continue;
           const end = event.end ?? event.start;
           const cue = new VttCue(event.start, Math.max(end, event.start), cueText(event));
-          native.addCue(cue);
+          native.add(cue);
           cues.set(event.id, cue);
         }
       }
@@ -371,11 +368,8 @@ export default function timedMetadata(): Stage {
           element.removeEventListener(name, onTime);
         }
         if (timer !== null) clearTimeout(timer);
-        if (native !== null) {
-          emptyTextTrack(native);
-          native.mode = 'disabled';
-          native = null;
-        }
+        native?.remove();
+        native = null;
       };
     },
   };

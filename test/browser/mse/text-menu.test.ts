@@ -143,7 +143,7 @@ describe('text-webvtt keeps the caption menu and the engine in step', () => {
     expect(h.dispatched[1]).toEqual({ type: 'DESELECT_TRACK', contentType: 'text' });
   });
 
-  it('teardown stops listening to the element and switches its tracks off, emptied', async () => {
+  it('teardown stops listening to the element and takes its tracks off it', async () => {
     const h = install();
     h.emit('tracks:changed', { available: [] });
     h.active = new Map([['text', 'subs:en']]);
@@ -153,11 +153,10 @@ describe('text-webvtt keeps the caption menu and the engine in step', () => {
     expect(en.mode).toBe('showing');
 
     h.teardown();
-    expect(en.mode).toBe('disabled');
-    en.mode = 'hidden';
-    expect(en.cues?.length).toBe(0);
+    expect(h.element.textTracks.length).toBe(0);
 
-    en.mode = 'showing';
+    const page = h.element.addTextTrack('subtitles', 'From the page');
+    page.mode = 'showing';
     await changed(h.element);
     expect(h.dispatched).toEqual([]);
   });
@@ -173,8 +172,6 @@ describe('text-webvtt keeps the caption menu and the engine in step', () => {
     h.presentation = { ...presentation, periods: [] };
     h.active = new Map();
     h.emit('tracks:changed', { available: [] });
-    expect(de.mode).toBe('disabled');
-    de.mode = 'hidden';
-    expect(de.cues?.length).toBe(0);
+    expect(h.element.textTracks.length).toBe(0);
   });
 });
