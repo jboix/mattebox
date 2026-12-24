@@ -71,13 +71,7 @@ export interface KernelConfig {
  * for hours on behalf of a paused element.
  */
 export type LifecyclePhase =
-  | 'idle'
-  | 'attaching'
-  | 'loading'
-  | 'ready'
-  | 'suspended'
-  | 'ended'
-  | 'error';
+  'idle' | 'attaching' | 'loading' | 'ready' | 'suspended' | 'ended' | 'error';
 
 /** One request the transport currently has in flight, keyed by its effect token. */
 export interface InflightRequest {

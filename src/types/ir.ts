@@ -351,13 +351,7 @@ export interface Track {
  * or one with commentary. Empty when the manifest says nothing.
  */
 export type VideoKind =
-  | 'main'
-  | 'alternative'
-  | 'sign'
-  | 'captions'
-  | 'subtitles'
-  | 'commentary'
-  | '';
+  'main' | 'alternative' | 'sign' | 'captions' | 'subtitles' | 'commentary' | '';
 
 /**
  * One HLS variant expressed as data: selecting `renditionId` requires the

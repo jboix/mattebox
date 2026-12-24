@@ -7,16 +7,10 @@
 export type ErrorCategory = 'network' | 'manifest' | 'media' | 'drm' | 'config' | 'internal';
 
 export type NetworkErrorCode =
-  | 'NETWORK_FAILED'
-  | 'NETWORK_TIMEOUT'
-  | 'NETWORK_HTTP_STATUS'
-  | 'NETWORK_ABORTED';
+  'NETWORK_FAILED' | 'NETWORK_TIMEOUT' | 'NETWORK_HTTP_STATUS' | 'NETWORK_ABORTED';
 
 export type ManifestErrorCode =
-  | 'MANIFEST_PARSE_FAILED'
-  | 'MANIFEST_UNSUPPORTED'
-  | 'MANIFEST_EMPTY'
-  | 'MANIFEST_REFRESH_FAILED';
+  'MANIFEST_PARSE_FAILED' | 'MANIFEST_UNSUPPORTED' | 'MANIFEST_EMPTY' | 'MANIFEST_REFRESH_FAILED';
 
 export type MediaErrorCode =
   | 'MEDIA_APPEND_FAILED'
@@ -37,9 +31,7 @@ export type DrmErrorCode =
   | 'DRM_INIT_DATA_INVALID';
 
 export type ConfigErrorCode =
-  | 'CONFIG_INVALID'
-  | 'CONFIG_STAGE_REQUIREMENT_MISSING'
-  | 'CONFIG_ELEMENT_OCCUPIED';
+  'CONFIG_INVALID' | 'CONFIG_STAGE_REQUIREMENT_MISSING' | 'CONFIG_ELEMENT_OCCUPIED';
 
 export type InternalErrorCode = 'INTERNAL_ASSERTION';
 
