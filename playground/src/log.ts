@@ -84,6 +84,7 @@ const EVENT_NAMES = [
   'quality:constraints-unsatisfiable',
   'quality:coupling-unsatisfiable',
   'quality:pin-unsatisfiable',
+  'quality:pinned',
   'quality:stale-segment',
   'quota:exhausted',
   'recovery:excluded',
@@ -382,6 +383,11 @@ function describeEvent(name: string, payload: unknown): { message: string; level
       };
     case 'quality:pin-unsatisfiable':
       return { message: `pinned rendition ${String(p.renditionId ?? '')} is not playable`, level };
+    case 'quality:pinned':
+      return {
+        message: p.pinned === null ? 'quality is automatic' : `pinned ${String(p.pinned)}`,
+        level,
+      };
     case 'playback:stalled':
       return { message: `playback stalled at ${Number(p.at ?? 0).toFixed(2)}s`, level };
     case 'playback:ended':

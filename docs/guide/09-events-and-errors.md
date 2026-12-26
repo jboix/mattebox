@@ -24,6 +24,7 @@ Media element events stay on the element. Subscribe to `timeupdate`,
 | `lifecycle:loading`                 | `engine.load()` was called, with the `url`, `mimeType` and `start`                            |
 | `lifecycle:suspended`               | `engine.suspend()` took effect                                                                |
 | `lifecycle:resumed`                 | `engine.resume()` took effect                                                                 |
+| `quality:pinned`                    | The pin changed: `{ pinned }`, a rendition id, or null after `quality.auto()`                 |
 | `quality:constraints-unsatisfiable` | Constraints were dropped to keep a playable rendition                                         |
 | `quality:pin-unsatisfiable`         | A pinned rendition is not allowed                                                             |
 | `quality:coupling-unsatisfiable`    | No rendition satisfies the active audio and text tracks                                       |

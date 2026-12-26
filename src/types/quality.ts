@@ -111,6 +111,7 @@ export interface QualityApi {
   readonly active: Rendition | null;
   /** The rendition decoding at currentTime right now. */
   readonly playing: Rendition | null;
+  /** The pinned rendition, or null. `quality:pinned` says when it changes. */
   readonly pinned: RenditionId | null;
   readonly constraints: ReadonlyMap<string, Constraint>;
   /** Registers or replaces the constraint for `source`. */

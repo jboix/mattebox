@@ -686,6 +686,26 @@ describe('remaining commands', () => {
     expect(released.quality.pinned).toBeNull();
   });
 
+  it('announces quality:pinned when the pin changes, and only then', () => {
+    const announced = (effects: readonly Effect[]) =>
+      effects.flatMap((e) =>
+        e.kind === 'emit' && e.event === 'quality:pinned' ? [e.payload] : [],
+      );
+    const pin = { type: 'PIN_RENDITION', renditionId: 'v-1', apply: 'soon' } as const;
+    const state = readyStateWithInflight([]);
+    // Without a pin, a release changes nothing.
+    expect(announced(reduce(frozen(state), { type: 'RELEASE_PIN' })[1])).toEqual([]);
+    const [pinned, pinFx] = reduce(frozen(state), pin);
+    expect(announced(pinFx)).toEqual([{ pinned: 'v-1' }]);
+    expect(announced(reduce(frozen(pinned), pin)[1])).toEqual([]);
+    expect(announced(reduce(frozen(pinned), { type: 'RELEASE_PIN' })[1])).toEqual([
+      { pinned: null },
+    ]);
+    // A refused pin announces the refusal alone. An unload is no choice of the viewer.
+    expect(announced(reduce(frozen(state), { ...pin, renditionId: 'v-9' })[1])).toEqual([]);
+    expect(announced(reduce(frozen(pinned), { type: 'UNLOAD' })[1])).toEqual([]);
+  });
+
   it('CONSTRAIN and RELEASE_CONSTRAINT maintain the named source map', () => {
     let state = frozen(readyStateWithInflight([]));
     [state] = reduce(state, { type: 'CONSTRAIN', source: 'user', constraint: { maxHeight: 720 } });

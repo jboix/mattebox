@@ -82,6 +82,10 @@ engine.quality.pin('v-1080', { apply: 'soon' });
 engine.quality.auto(); // release the pin, ABR resumes
 ```
 
+The engine emits `quality:pinned` when the pin changes, with `{ pinned }`:
+the rendition id, or null for none. An unload removes the pin without the
+event.
+
 The `apply` option says when the change takes effect.
 
 | Strategy | Behavior                                                   | Cost                                 |
@@ -196,6 +200,7 @@ menu.onchange = () => {
 };
 
 engine.on('tracks:changed', renderMenu);
+engine.on('quality:pinned', renderMenu);
 video.addEventListener('timeupdate', () => {
   nowPlaying.textContent = `${engine.quality.playing?.height ?? '-'}p`;
 });

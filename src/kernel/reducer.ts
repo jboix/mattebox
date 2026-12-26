@@ -844,10 +844,15 @@ function reduceCommand(
         ...state,
         quality: bumped({ ...state.quality, pinned: site.rendition.id, active: site.rendition.id }),
       };
+      // The same pin again may refetch, but it changes no choice to announce.
+      const announced: Effect[] =
+        state.quality.pinned === site.rendition.id
+          ? []
+          : [{ kind: 'emit', event: 'quality:pinned', payload: { pinned: site.rendition.id } }];
       // Apply planning needs a buffer to flush; text and metadata pins
       // change future fetches only.
       if (site.track.contentType !== 'video' && site.track.contentType !== 'audio') {
-        return [pinnedState, []];
+        return [pinnedState, announced];
       }
       const sbId = sbIdFor(site.track.contentType as MediaContentType);
       const inflightTokens: string[] = [];
@@ -882,12 +887,17 @@ function reduceCommand(
           ...pinnedState,
           scheduling: clearRepeat({ ...state.scheduling, inflight, tokenSeq: plan.tokenSeq }),
         },
-        plan.effects,
+        [...plan.effects, ...announced],
       ];
     }
 
     case 'RELEASE_PIN': {
-      return [{ ...state, quality: bumped({ ...state.quality, pinned: null }) }, []];
+      return [
+        { ...state, quality: bumped({ ...state.quality, pinned: null }) },
+        state.quality.pinned === null
+          ? []
+          : [{ kind: 'emit', event: 'quality:pinned', payload: { pinned: null } }],
+      ];
     }
 
     case 'CONSTRAIN': {

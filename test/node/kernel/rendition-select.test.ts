@@ -264,6 +264,7 @@ describe('apply strategies through the reducer', () => {
     expect(fx).toEqual([
       { kind: 'abort', token: 't5:v:5' },
       { kind: 'remove', sbId: 'sb:video', start: 8, end: Infinity },
+      { kind: 'emit', event: 'quality:pinned', payload: { pinned: 'v-720' } },
     ]);
     expect(next.quality.pinned).toBe('v-720');
     expect(next.scheduling.inflight.size).toBe(0);
@@ -316,7 +317,7 @@ describe('apply strategies through the reducer', () => {
       renditionId: 'v-720',
       apply: 'next',
     });
-    expect(fx).toEqual([]);
+    expect(fx).toEqual([{ kind: 'emit', event: 'quality:pinned', payload: { pinned: 'v-720' } }]);
     expect(next.quality.pinned).toBe('v-720');
     expect(next.quality.active).toBe('v-720');
   });
@@ -339,6 +340,7 @@ describe('apply strategies through the reducer', () => {
     expect(fx.filter((e) => e.kind !== 'abort')).toEqual([
       { kind: 'remove', sbId: 'sb:video', start: 4, end: Infinity },
       { kind: 'seekElement', to: 6.2 },
+      { kind: 'emit', event: 'quality:pinned', payload: { pinned: 'v-720' } },
     ]);
     [, fx] = reduce(deepFreeze(structuredClone(state)), {
       type: 'SOURCEBUFFER_UPDATEEND',
@@ -404,7 +406,7 @@ describe('apply strategies through the reducer', () => {
       renditionId: 'v-720',
       apply: 'now',
     });
-    expect(fx.map((e) => e.kind)).toEqual(['abort', 'remove', 'seekElement']);
+    expect(fx.map((e) => e.kind)).toEqual(['abort', 'remove', 'seekElement', 'emit']);
     expect(fx[1]).toMatchObject({ start: 4, end: Infinity });
   });
 });
