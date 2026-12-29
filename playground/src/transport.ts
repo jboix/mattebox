@@ -141,11 +141,11 @@ export function createTransportBar(host: HTMLElement, deps: TransportDeps): Tran
         </details>
       </span>
       <span class="tp-tracks" id="tpTracks" hidden>
-        <label class="tp-stat" id="tpAudioWrap" hidden title="Audio track (engine.tracks.select). One entry per language; the engine keeps it within the audio group the video rendition requires.">
+        <label class="tp-stat" id="tpAudioWrap" hidden title="Audio track (engine.tracks.audio). One entry per language; the engine keeps it within the audio group the video rendition requires.">
           <span class="tp-k">audio</span>
           <select id="tpAudio" class="tp-select" aria-label="Audio track"></select>
         </label>
-        <label class="tp-stat" id="tpTextWrap" hidden title="Subtitle track (engine.tracks.select). The same list the browser's caption menu shows; either place drives the other.">
+        <label class="tp-stat" id="tpTextWrap" hidden title="Subtitle track (engine.tracks.text). The same list the browser's caption menu shows; either place drives the other.">
           <span class="tp-k">subtitles</span>
           <select id="tpText" class="tp-select" aria-label="Subtitle track"></select>
         </label>
@@ -420,13 +420,13 @@ export function createTransportBar(host: HTMLElement, deps: TransportDeps): Tran
   });
 
   audioSelect.addEventListener('change', () => {
-    deps.engine()?.tracks.select(audioSelect.value);
+    deps.engine()?.tracks.audio.select(audioSelect.value);
   });
   textSelect.addEventListener('change', () => {
     const engine = deps.engine();
     if (engine === null) return;
-    if (textSelect.value === '') engine.tracks.deselect('text');
-    else engine.tracks.select(textSelect.value);
+    if (textSelect.value === '') engine.tracks.text.off();
+    else engine.tracks.text.select(textSelect.value);
   });
 
   // The chapter menu: every chapter with its image, title, and start time.
@@ -481,9 +481,9 @@ export function createTransportBar(host: HTMLElement, deps: TransportDeps): Tran
   let tracksSignature = '';
   function renderTracks(): void {
     const engine = deps.engine();
-    const available = engine?.tracks.available ?? [];
-    const activeAudio = engine?.tracks.active('audio')?.id;
-    const activeText = engine?.tracks.active('text')?.id;
+    const available = engine?.tracks.all ?? [];
+    const activeAudio = engine?.tracks.audio.active?.id;
+    const activeText = engine?.tracks.text.active?.id;
     const audio = collapseGroups(
       available.filter((t) => t.contentType === 'audio'),
       activeAudio,
@@ -502,8 +502,12 @@ export function createTransportBar(host: HTMLElement, deps: TransportDeps): Tran
     tracksSignature = signature;
 
     // A track nothing here can play stays listed, disabled, for diagnosis.
+    const playables = [
+      ...(engine?.tracks.audio.available ?? []),
+      ...(engine?.tracks.text.available ?? []),
+    ];
     const option = (t: Track, active: string | undefined): HTMLOptionElement => {
-      const playable = engine?.tracks.selectable(t.id) ?? true;
+      const playable = playables.includes(t);
       const node = new Option(
         playable ? trackName(t) : `${trackName(t)} (not playable)`,
         t.id,

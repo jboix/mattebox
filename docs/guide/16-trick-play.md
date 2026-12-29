@@ -125,8 +125,8 @@ The bitmap belongs to a small cache. Draw it; never close it.
 | HLS      | `EXT-X-I-FRAME-STREAM-INF` playlists                            |
 | DASH     | An AdaptationSet with the DASH-IF trickmode `EssentialProperty` |
 
-The track appears in `engine.tracks.available` with `role: 'trick'`.
-`engine.tracks.select` refuses it; only the trick-play stage selects it.
+The track appears in `engine.tracks.all` with `role: 'trick'`.
+`engine.tracks.video.available` leaves it out; only the trick-play stage selects it.
 
 An HLS I-frame playlist points at the first frame of each fragment of the
 normal stream. The stage rebuilds each one as a fragment holding that frame

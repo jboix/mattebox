@@ -122,10 +122,10 @@
     engine.quality.auto();
   };
   document.getElementById('audio').onclick = () => {
-    const tracks = engine.tracks.available.filter((track) => track.contentType === 'audio');
+    const tracks = engine.tracks.audio.available;
     if (tracks.length < 2) return;
     audioIndex = (audioIndex + 1) % tracks.length;
-    engine.tracks.select(tracks[audioIndex].id);
+    engine.tracks.audio.select(tracks[audioIndex].id);
   };
 
   document.getElementById('scan').onclick = () => {

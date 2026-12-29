@@ -3,7 +3,7 @@
  * namespaces, never by assigning onto it. The engine never shadows a
  * standard HTMLMediaElement member; `media` hands back the element itself.
  */
-import type { ContentType, Track, TrackId } from './ir.js';
+import type { Track, TrackId } from './ir.js';
 import type { KernelConfig, KernelState, TracedError, TraceEntry } from './kernel.js';
 import type { LoadOptions, PreloadOptions } from './load.js';
 import type { Command } from './messages.js';
@@ -16,23 +16,37 @@ import type {
   Unsubscribe,
 } from './stage.js';
 
+/** The tracks of one content type. */
+export interface TypedTracks {
+  /**
+   * The tracks `select` can play. It leaves out an I-frame track, a track no
+   * stage renders, and one the browser cannot decode. A menu lists these.
+   */
+  readonly available: readonly Track[];
+  /** The selected track, or null. */
+  readonly active: Track | null;
+  /** Selects a track by its id. The id of another content type is rejected. */
+  select(trackId: TrackId): void;
+}
+
+/** Tracks a page can turn off: text and metadata. Video and audio always keep a selection. */
+export interface CueTracks extends TypedTracks {
+  /** Stops the cue pipeline and clears its cues. */
+  off(): void;
+}
+
 /**
- * Generic track enumeration and selection. Chromium never shipped
- * AudioTrackList, so the engine owns the list and mirrors into native
- * where present.
+ * Track enumeration and selection, per content type. Chromium never
+ * shipped AudioTrackList, so the engine owns the list and mirrors into
+ * native where present.
  */
 export interface TracksApi {
-  readonly available: readonly Track[];
-  active(contentType: ContentType): Track | null;
-  /**
-   * Whether `select` can play the track: false for an unknown track, an
-   * I-frame track, a content type no stage renders, and a track the browser
-   * cannot decode. A menu lists the tracks this answers true for.
-   */
-  selectable(trackId: TrackId): boolean;
-  select(trackId: TrackId): void;
-  /** Stops a cue pipeline and clears its cues. Valid for text and metadata; video and audio always keep a selection. */
-  deselect(contentType: ContentType): void;
+  readonly video: TypedTracks;
+  readonly audio: TypedTracks;
+  readonly text: CueTracks;
+  readonly metadata: CueTracks;
+  /** Every track the manifest declares: images, I-frame tracks and the ones that cannot play included. */
+  readonly all: readonly Track[];
 }
 
 export interface StatsApi {

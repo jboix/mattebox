@@ -15,7 +15,7 @@
  *
  * A user choice is remembered as its language and its characteristics, and
  * re-applied on top of every group switch, so `alt-audio` never fights
- * `engine.tracks.select`: an audio description track chosen in one group
+ * `engine.tracks.audio.select`: an audio description track chosen in one group
  * stays an audio description track in the next, not the regular track in
  * the same language.
  */

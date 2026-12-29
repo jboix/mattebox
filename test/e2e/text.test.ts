@@ -14,7 +14,7 @@ async function bootWithSubs(): Promise<Player> {
 }
 
 function subsTrackId(player: Player): string | null {
-  return player.engine.tracks.available.find((t) => t.contentType === 'text')?.id ?? null;
+  return player.engine.tracks.all.find((t) => t.contentType === 'text')?.id ?? null;
 }
 
 function trackWithCues(video: HTMLVideoElement): TextTrack | undefined {
@@ -24,7 +24,7 @@ function trackWithCues(video: HTMLVideoElement): TextTrack | undefined {
 async function selectAndWaitForCues(player: Player): Promise<void> {
   const trackId = subsTrackId(player);
   expect(trackId).not.toBeNull();
-  player.engine.tracks.select(trackId as string);
+  player.engine.tracks.text.select(trackId as string);
   // Cues arrive through the native TextTrack the sink created.
   await until(() => trackWithCues(player.video) !== undefined, 'cues', 15_000);
 }
@@ -64,7 +64,7 @@ it('15. seeking fetches the target window and cues follow', async () => {
 it('16. deselecting stops the pipeline and clears cues', async () => {
   const player = await bootWithSubs();
   await selectAndWaitForCues(player);
-  player.engine.tracks.deselect('text');
+  player.engine.tracks.text.off();
   await until(
     () => [...player.video.textTracks].every((t) => (t.cues?.length ?? 0) === 0),
     'cues cleared',
@@ -74,7 +74,7 @@ it('16. deselecting stops the pipeline and clears cues', async () => {
   const t1 = player.video.currentTime;
   await sleep(1_500);
   expect(player.video.currentTime).toBeGreaterThan(t1 + 1);
-  expect(player.engine.tracks.active('text')).toBeNull();
+  expect(player.engine.tracks.text.active).toBeNull();
   expect(player.engine.error?.code ?? null).toBeNull();
 });
 
@@ -82,23 +82,23 @@ it('17. a forced track shows without a selection and returns after Off', async (
   const player = await boot({ src: 'forced' });
   await play(player, 1, 10_000);
   // Nothing selected text: the forced track for the English audio shows.
-  await until(() => player.engine.tracks.active('text')?.forced === true, 'forced track', 5_000);
+  await until(() => player.engine.tracks.text.active?.forced === true, 'forced track', 5_000);
   await until(() => trackWithCues(player.video) !== undefined, 'forced cues', 15_000);
   // A regular subtitle replaces it.
-  const regular = player.engine.tracks.available.find(
+  const regular = player.engine.tracks.all.find(
     (t) => t.contentType === 'text' && t.forced !== true,
   );
-  player.engine.tracks.select(regular?.id as string);
-  await until(() => player.engine.tracks.active('text')?.id === regular?.id, 'regular', 5_000);
+  player.engine.tracks.text.select(regular?.id as string);
+  await until(() => player.engine.tracks.text.active?.id === regular?.id, 'regular', 5_000);
   // Off brings the forced track back.
-  player.engine.tracks.deselect('text');
-  await until(() => player.engine.tracks.active('text')?.forced === true, 'forced again', 5_000);
-  expect(player.engine.tracks.active('text')?.lang).toBe('en');
+  player.engine.tracks.text.off();
+  await until(() => player.engine.tracks.text.active?.forced === true, 'forced again', 5_000);
+  expect(player.engine.tracks.text.active?.lang).toBe('en');
   // French audio in the same group brings the French forced track.
-  const group = player.engine.tracks.active('audio')?.id.split(':')[0];
-  player.engine.tracks.select(`${group}:French`);
-  await until(() => player.engine.tracks.active('text')?.lang === 'fr', 'French forced', 5_000);
-  expect(player.engine.tracks.active('text')?.forced).toBe(true);
+  const group = player.engine.tracks.audio.active?.id.split(':')[0];
+  player.engine.tracks.audio.select(`${group}:French`);
+  await until(() => player.engine.tracks.text.active?.lang === 'fr', 'French forced', 5_000);
+  expect(player.engine.tracks.text.active?.forced).toBe(true);
   expect(player.engine.error?.code ?? null).toBeNull();
 });
 
@@ -111,9 +111,9 @@ function nativeCaption(video: HTMLVideoElement, label: string): TextTrack | unde
 it.skipIf(!decodesH264)('18. declared CC1 to CC4 are tracks, each with its own cues', async () => {
   const player = await boot({ src: 'captions' });
   await play(player, 2, 15_000);
-  const captions = player.engine.tracks.available.filter((t) => t.role === 'caption');
+  const captions = player.engine.tracks.all.filter((t) => t.role === 'caption');
   expect(captions.map((t) => t.instreamId)).toEqual(['CC1', 'CC2', 'CC3', 'CC4']);
-  expect(captions.every((t) => player.engine.tracks.selectable(t.id))).toBe(true);
+  expect(captions.every((t) => player.engine.tracks.text.available.includes(t))).toBe(true);
   for (const channel of ['CC1', 'CC2', 'CC3', 'CC4']) {
     await until(
       () => (nativeCaption(player.video, channel)?.cues?.length ?? 0) > 0,
@@ -126,7 +126,7 @@ it.skipIf(!decodesH264)('18. declared CC1 to CC4 are tracks, each with its own c
   }
   // Selecting the Spanish channel shows it; the others stay hidden.
   const spanish = captions.find((t) => t.instreamId === 'CC3');
-  player.engine.tracks.select(spanish?.id as string);
+  player.engine.tracks.text.select(spanish?.id as string);
   await until(() => nativeCaption(player.video, 'CC3')?.mode === 'showing', 'CC3 showing', 5_000);
   expect(nativeCaption(player.video, 'CC3')?.language).toBe('es');
   expect(nativeCaption(player.video, 'CC1')?.mode).toBe('hidden');
@@ -135,16 +135,16 @@ it.skipIf(!decodesH264)('18. declared CC1 to CC4 are tracks, each with its own c
 
 it.skipIf(!decodesH264)('19. undeclared channels become tracks on their first cue', async () => {
   const player = await boot({ src: 'captions-undeclared' });
-  expect(player.engine.tracks.available.some((t) => t.role === 'caption')).toBe(false);
+  expect(player.engine.tracks.all.some((t) => t.role === 'caption')).toBe(false);
   await play(player, 2, 15_000);
   await until(
-    () => player.engine.tracks.available.filter((t) => t.role === 'caption').length === 4,
+    () => player.engine.tracks.all.filter((t) => t.role === 'caption').length === 4,
     'four caption tracks',
     15_000,
   );
-  const ids = player.engine.tracks.available.filter((t) => t.role === 'caption').map((t) => t.id);
+  const ids = player.engine.tracks.all.filter((t) => t.role === 'caption').map((t) => t.id);
   expect(ids.sort()).toEqual(['cea608:CC1', 'cea608:CC2', 'cea608:CC3', 'cea608:CC4']);
-  player.engine.tracks.select('cea608:CC2');
+  player.engine.tracks.text.select('cea608:CC2');
   await until(() => nativeCaption(player.video, 'CC2')?.mode === 'showing', 'CC2 showing', 5_000);
 });
 
@@ -153,13 +153,11 @@ it.skipIf(!decodesH264)('45. CEA-708 services are tracks beside the 608 channels
   await play(player, 2, 15_000);
   // Service 1 is declared; service 2 appears on its first cue.
   await until(
-    () => player.engine.tracks.available.some((t) => t.id === 'cea708:SERVICE2'),
+    () => player.engine.tracks.all.some((t) => t.id === 'cea708:SERVICE2'),
     'service 2 added',
     15_000,
   );
-  const services = player.engine.tracks.available.filter(
-    (t) => t.mimeType === 'application/cea-708',
-  );
+  const services = player.engine.tracks.all.filter((t) => t.mimeType === 'application/cea-708');
   expect(services.map((t) => t.instreamId).sort()).toEqual(['SERVICE1', 'SERVICE2']);
   for (const [label, text, line] of [
     ['SERVICE1', 'SERVICE1 0', 90],
@@ -182,7 +180,7 @@ it.skipIf(!decodesH264)('45. CEA-708 services are tracks beside the 608 channels
     15_000,
   );
   const declared = services.find((t) => t.instreamId === 'SERVICE1');
-  player.engine.tracks.select(declared?.id as string);
+  player.engine.tracks.text.select(declared?.id as string);
   await until(
     () => nativeCaption(player.video, 'SERVICE1')?.mode === 'showing',
     'SERVICE1 showing',
@@ -202,13 +200,13 @@ function nativeText(video: HTMLVideoElement, id: string): TextTrack | undefined 
 it('46. TTML plays as a sidecar and as stpp in fMP4, each through its parser', async () => {
   const player = await boot({ src: 'ttml' });
   await play(player, 1, 15_000);
-  const text = player.engine.tracks.available.filter((t) => t.contentType === 'text');
-  expect(text.map((t) => [t.id, t.lang, player.engine.tracks.selectable(t.id)])).toEqual([
+  const text = player.engine.tracks.all.filter((t) => t.contentType === 'text');
+  expect(text.map((t) => [t.id, t.lang, player.engine.tracks.text.available.includes(t)])).toEqual([
     ['as-10', 'en', true],
     ['as-11', 'de', true],
     ['as-12', 'fr', true],
   ]);
-  player.engine.tracks.select('as-10');
+  player.engine.tracks.text.select('as-10');
   await until(
     () => (nativeText(player.video, 'as-10')?.cues?.length ?? 0) > 2,
     'sidecar cues',
@@ -217,7 +215,7 @@ it('46. TTML plays as a sidecar and as stpp in fMP4, each through its parser', a
   const sidecar = nativeText(player.video, 'as-10')?.cues?.[1] as VTTCue;
   expect([sidecar.startTime, sidecar.endTime, sidecar.text]).toEqual([5, 7, 'sidecar 1']);
   expect(sidecar.line).toBe(95);
-  player.engine.tracks.select('as-11');
+  player.engine.tracks.text.select('as-11');
   await until(
     () => (nativeText(player.video, 'as-11')?.cues?.length ?? 0) > 1,
     'stpp cues',
@@ -235,7 +233,7 @@ it('46. TTML plays as a sidecar and as stpp in fMP4, each through its parser', a
 it('48. WebVTT in fMP4 plays through text-webvtt, one cue per vttc span', async () => {
   const player = await boot({ src: 'ttml' });
   await play(player, 1, 15_000);
-  player.engine.tracks.select('as-12');
+  player.engine.tracks.text.select('as-12');
   await until(
     () => (nativeText(player.video, 'as-12')?.cues?.length ?? 0) > 1,
     'wvtt cues',
@@ -260,7 +258,7 @@ it('62. IMSC1 image subtitles show in the container the page passes', async () =
   try {
     player.engine.ttml?.showImages(container);
     await play(player, 0.2, 15_000);
-    player.engine.tracks.select('as-13');
+    player.engine.tracks.text.select('as-13');
     await until(() => container.querySelector('img') !== null, 'the embedded image', 15_000);
     const first = container.querySelector('img') as HTMLImageElement;
     expect(first.src.startsWith('data:image/png;base64,')).toBe(true);

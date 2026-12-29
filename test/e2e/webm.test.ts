@@ -19,7 +19,7 @@ describe.skipIf(!decodes)('DASH WebM', () => {
     start(player);
     await until(() => video.currentTime > 2, 'currentTime > 2', 5_000);
     expect(engine.error).toBeNull();
-    const tracks = engine.tracks.available;
+    const tracks = engine.tracks.all;
     expect(tracks.filter((t) => t.contentType === 'video')).toHaveLength(1);
     expect(tracks.filter((t) => t.contentType === 'audio')).toHaveLength(1);
     expect(engine.quality.renditions.map((r) => r.height)).toEqual([180, 360]);

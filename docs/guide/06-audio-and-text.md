@@ -9,19 +9,29 @@ Every selectable stream is a track. Audio and video always have one
 selected. Text and metadata can be deselected.
 
 ```ts
-const t = engine.tracks;
+engine.tracks.audio.available;  // the audio tracks that can play
+engine.tracks.audio.active;     // the selected one, or null
+engine.tracks.audio.select(id); // switch by track id
 
-t.available;          // every track the manifest declared
-t.selectable('a:ac3'); // false when nothing here can play it
-t.active('audio');    // the selected audio track, or null
-t.select('audio:de'); // switch by track id
-t.deselect('text');   // stop the subtitle pipeline and clear its cues
+engine.tracks.text.available;   // the subtitles and captions that can play
+engine.tracks.text.select(id);
+engine.tracks.text.off();       // stop the subtitles and clear their cues
 ```
 
-A track is listed but not selectable until a stage handles its content
-type. Text tracks need a text stage. A track the browser cannot decode,
-such as AC-3 audio in a browser without AC-3, is listed but not selectable
-either. A menu lists the tracks `selectable` answers true for.
+| Member                   | Tracks                                                     | `off()` |
+| ------------------------ | ---------------------------------------------------------- | ------- |
+| `engine.tracks.video`    | Versions of the picture. See [Video tracks](#video-tracks) | No      |
+| `engine.tracks.audio`    | Soundtracks                                                | No      |
+| `engine.tracks.text`     | Subtitles and captions                                     | Yes     |
+| `engine.tracks.metadata` | Timed metadata the manifest declares as a track            | Yes     |
+
+- `available` leaves out what cannot play here: a content type or a subtitle format without a stage, and a codec the browser cannot decode, such as AC-3 in a browser without AC-3.
+- `active` is the selected track, or null.
+- `select` rejects an id that is not in its content type, and the engine emits `command:rejected`.
+
+`engine.tracks.all` lists every track the manifest declares: images,
+I-frame tracks and the ones that cannot play included. Use it for
+diagnostics. A menu uses `available`.
 
 You label a track in a menu from these fields.
 
@@ -50,7 +60,7 @@ stays a string in `characteristics`, and you filter on it yourself.
 ```ts
 import { isAudioDescription } from 'mattebox';
 
-const described = engine.tracks.available.find(isAudioDescription);
+const described = engine.tracks.audio.available.find(isAudioDescription);
 ```
 
 ## Video tracks
@@ -80,7 +90,7 @@ track only, so a quality menu and a video track menu stay apart.
 Playback starts on a `main` track, or one without a kind, before any other
 version.
 
-A switch through `select` takes effect from the segment under the playhead:
+A switch through `engine.tracks.video.select` takes effect from the segment under the playhead:
 the previous track is flushed from there and the new one refills it. A group
 switch that follows a video rendition change lets the previous group play out
 to a segment boundary ahead instead, so the switch never rebuffers.
@@ -99,7 +109,7 @@ import codecSwitch from 'mattebox/stages/codec-switch';
 const engine = mattebox({ stages: [hlsCmaf(), codecSwitch(), altAudio()] });
 ```
 
-A language chosen through `engine.tracks.select` is remembered and re-applied
+A language chosen through `engine.tracks.audio.select` is remembered and re-applied
 after every group switch. A track offered in the new group too stays
 selected: the kernel plays its rendition in that group.
 
@@ -170,8 +180,8 @@ const engine = mattebox({ stages: [hlsCmaf(), textWebvtt(), textWebvttSegmented(
 Select a subtitle track like any other.
 
 ```ts
-const german = engine.tracks.available.find((t) => t.contentType === 'text' && t.lang === 'de');
-if (german) engine.tracks.select(german.id);
+const german = engine.tracks.text.available.find((track) => track.lang === 'de');
+if (german) engine.tracks.text.select(german.id);
 ```
 
 Every text track in the manifest gets a `TextTrack` on the element as soon
@@ -263,7 +273,7 @@ const engine = mattebox({
 engine.forcedSubtitles.enabled = true;
 ```
 
-While a forced track shows, `engine.tracks.active('text')` returns it, with
+While a forced track shows, `engine.tracks.text.active` returns it, with
 `forced: true`. A subtitle menu lists the tracks without `forced` and shows
 Off for a forced track.
 
@@ -463,21 +473,20 @@ const engine = mattebox({
   stages: [hlsCmaf(), codecSwitch(), altAudio(), textWebvtt(), textWebvttSegmented()],
 });
 
-function fill(select, contentType) {
+function fill(select, tracks) {
   select.replaceChildren();
-  for (const track of engine.tracks.available) {
-    if (track.contentType !== contentType) continue;
-    const selected = engine.tracks.active(contentType)?.id === track.id;
+  for (const track of tracks.available) {
+    const selected = tracks.active?.id === track.id;
     select.add(new Option(track.lang ?? track.id, track.id, false, selected));
   }
 }
 
 engine.on('tracks:changed', () => {
-  fill(audioMenu, 'audio');
-  fill(subtitleMenu, 'text');
+  fill(audioMenu, engine.tracks.audio);
+  fill(subtitleMenu, engine.tracks.text);
 });
-audioMenu.onchange = () => engine.tracks.select(audioMenu.value);
-subtitleMenu.onchange = () => engine.tracks.select(subtitleMenu.value);
+audioMenu.onchange = () => engine.tracks.audio.select(audioMenu.value);
+subtitleMenu.onchange = () => engine.tracks.text.select(subtitleMenu.value);
 ```
 
 Next: [07 DRM](07-drm.md).

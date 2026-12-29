@@ -39,7 +39,7 @@ as for server-side ad insertion.
 - Each track keeps one id across the periods. A period's tracks match
   those of the first by the period continuity or connectivity descriptor,
   then the AdaptationSet `id`, then language, role, and codec.
-- `engine.tracks.available` lists one set, with no duplicate per period. A
+- `engine.tracks.all` lists one set, with no duplicate per period. A
   period boundary fires no `tracks:changed`.
 - A period without the selected language plays its closest audio. A
   subtitle track with nothing in a period shows nothing there.
@@ -220,7 +220,7 @@ Two kinds of track never play in the video element.
 | Thumbnail images | `image`       |         | `EXT-X-IMAGE-STREAM-INF`   | `AdaptationSet` with `contentType="image"` | `engine.thumbnails` |
 | I-frame video    | `video`       | `trick` | `EXT-X-I-FRAME-STREAM-INF` | trick-mode `AdaptationSet`                 | `engine.trick`      |
 
-Both appear in `engine.tracks.available`. `engine.quality.renditions` never
+Both appear in `engine.tracks.all`. `engine.quality.renditions` never
 lists I-frame renditions, and selecting the I-frame track is rejected.
 
 ## List tracks and renditions
@@ -230,7 +230,7 @@ After the manifest loads, read them from `engine.tracks` and
 
 ```ts
 engine.on('tracks:changed', () => {
-  for (const track of engine.tracks.available) {
+  for (const track of engine.tracks.all) {
     console.log(track.contentType, track.id, track.lang ?? '');
   }
   for (const rendition of engine.quality.renditions) {

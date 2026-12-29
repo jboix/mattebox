@@ -51,7 +51,7 @@ describe('engine.preload', () => {
     expect(requested).toEqual([MASTER]);
     await engine.attach(video);
     engine.load(MASTER);
-    await waitFor(() => engine.tracks.available.length > 0, 'the preloaded manifest parsed');
+    await waitFor(() => engine.tracks.all.length > 0, 'the preloaded manifest parsed');
     expect(requested.filter((url) => url === MASTER)).toEqual([MASTER]);
   });
 
@@ -69,7 +69,7 @@ describe('engine.preload', () => {
     });
     await engine.attach(video);
     engine.load(MASTER);
-    await waitFor(() => engine.tracks.available.length > 0, 'the manifest parsed');
+    await waitFor(() => engine.tracks.all.length > 0, 'the manifest parsed');
     expect(requested.filter((url) => url === MASTER)).toEqual([MASTER]);
     expect(requested[0]).toBe(missing);
   });

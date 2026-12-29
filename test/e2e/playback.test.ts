@@ -104,7 +104,7 @@ it('52. a three-period MPD plays across both boundaries as one presentation', as
   const changed: unknown[] = [];
   player.engine.on('tracks:changed', (payload) => changed.push(payload));
   await play(player, 1, 5_000);
-  const tracks = player.engine.tracks.available.filter((t) => t.contentType === 'video');
+  const tracks = player.engine.tracks.video.available;
   expect(tracks.map((t) => t.id)).toEqual(['as-0']);
   // The load's own tracks:changed is behind us; a boundary must add none.
   changed.length = 0;

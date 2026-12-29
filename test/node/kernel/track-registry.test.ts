@@ -32,17 +32,17 @@ function stack(
 describe('track registry', () => {
   it('enumerates tracks from the presentation and reports the active one', () => {
     const { bus, registry } = stack(['video', 'audio']);
-    expect(registry.available).toEqual([]);
+    expect(registry.all).toEqual([]);
 
     bus.absorb({ type: 'MANIFEST_LOADED', presentation: vodFixture });
-    expect(registry.available.map((t) => t.id)).toEqual(['v', 'a']);
+    expect(registry.all.map((t) => t.id)).toEqual(['v', 'a']);
     // Default activation picked the first track per media content type.
-    expect(registry.active('audio')?.id).toBe('a');
-    expect(registry.active('video')?.id).toBe('v');
+    expect(registry.audio.active?.id).toBe('a');
+    expect(registry.video.active?.id).toBe('v');
 
-    registry.select('a');
-    expect(registry.active('audio')?.id).toBe('a');
-    expect(registry.active('audio')?.lang).toBe('de');
+    registry.audio.select('a');
+    expect(registry.audio.active?.id).toBe('a');
+    expect(registry.audio.active?.lang).toBe('de');
   });
 
   it('refuses a trick track, which only the trick-play stage selects', () => {
@@ -56,8 +56,8 @@ describe('track registry', () => {
     });
     const rejections: unknown[] = [];
     bus.on('command:rejected', (payload) => rejections.push(payload));
-    registry.select('v-trick');
-    expect(registry.active('video')?.id).toBe('v');
+    registry.video.select('v-trick');
+    expect(registry.video.active?.id).toBe('v');
     expect(rejections).toEqual([{ command: 'SELECT_TRACK', reason: 'trick track: v-trick' }]);
   });
 
@@ -69,18 +69,18 @@ describe('track registry', () => {
     expect(events).toEqual([{ available: ['v', 'a'] }]);
   });
 
-  it('a track without a registered sink is enumerated but not selectable', () => {
+  it('a track without a registered sink is listed in `all` only', () => {
     // Only a video sink: audio exists in the manifest but cannot render.
     const { bus, registry } = stack(['video']);
     bus.absorb({ type: 'MANIFEST_LOADED', presentation: vodFixture });
 
-    expect(registry.available.map((t) => t.id)).toContain('a');
-    expect(registry.selectable('v')).toBe(true);
-    expect(registry.selectable('a')).toBe(false);
+    expect(registry.all.map((t) => t.id)).toContain('a');
+    expect(registry.video.available.map((t) => t.id)).toEqual(['v']);
+    expect(registry.audio.available).toEqual([]);
 
     const rejections: unknown[] = [];
     bus.on('command:rejected', (payload) => rejections.push(payload));
-    registry.select('a');
+    registry.audio.select('a');
     expect(rejections).toEqual([
       { command: 'SELECT_TRACK', reason: "no sink registered for 'audio'" },
     ]);
@@ -89,16 +89,16 @@ describe('track registry', () => {
     expect(bus.getState().tracks.active.get('audio')).toBe('a');
   });
 
-  it('an unknown track id falls through to the reducer rejection', () => {
+  it('rejects an unknown track id', () => {
     const { bus, registry } = stack(['video']);
     bus.absorb({ type: 'MANIFEST_LOADED', presentation: vodFixture });
     const rejections: unknown[] = [];
     bus.on('command:rejected', (payload) => rejections.push(payload));
-    registry.select('ghost');
-    expect(rejections).toEqual([{ command: 'SELECT_TRACK', reason: 'unknown track: ghost' }]);
+    registry.audio.select('ghost');
+    expect(rejections).toEqual([{ command: 'SELECT_TRACK', reason: 'unknown audio track: ghost' }]);
   });
 
-  it('a track the browser cannot decode is enumerated but not selectable', () => {
+  it('a track the browser cannot decode is listed in `all` only', () => {
     // A browser without AC-3: the AC-3 audio track stays listed for diagnostics.
     const { bus, registry } = stack(['video', 'audio'], (type) => !type.includes('ac-3'));
     const period = vodFixture.periods[0] as (typeof vodFixture.periods)[number];
@@ -116,15 +116,13 @@ describe('track registry', () => {
         periods: [{ ...period, tracks: [...period.tracks, ac3, trick] }],
       },
     });
-    expect(registry.available.map((t) => t.id)).toEqual(['v', 'a', 'a-ac3', 'v-trick']);
-    expect(registry.selectable('a')).toBe(true);
-    expect(registry.selectable('a-ac3')).toBe(false);
-    expect(registry.selectable('v-trick')).toBe(false);
-    expect(registry.selectable('missing')).toBe(false);
+    expect(registry.all.map((t) => t.id)).toEqual(['v', 'a', 'a-ac3', 'v-trick']);
+    expect(registry.audio.available.map((t) => t.id)).toEqual(['a']);
+    expect(registry.video.available.map((t) => t.id)).toEqual(['v']);
   });
 
   it('a cue track needs a stage for its format, not only a sink', () => {
-    // A text sink and a WebVTT stage: a TTML track is listed but not selectable.
+    // A text sink and a WebVTT stage: a TTML track is listed in `all` only.
     const { bus, registry } = stack(['video', 'audio', 'text'], undefined, [['text', 'text/vtt']]);
     const period = vodFixture.periods[0] as (typeof vodFixture.periods)[number];
     const text = (id: string, mimeType: string) => ({
@@ -150,13 +148,72 @@ describe('track registry', () => {
         ],
       },
     });
-    expect(registry.selectable('t-vtt')).toBe(true);
-    expect(registry.selectable('t-ttml')).toBe(false);
+    expect(registry.text.available.map((t) => t.id)).toEqual(['t-vtt']);
     const rejections: unknown[] = [];
     bus.on('command:rejected', (payload) => rejections.push(payload));
-    registry.select('t-ttml');
+    registry.text.select('t-ttml');
     expect(rejections).toEqual([
       { command: 'SELECT_TRACK', reason: "no stage plays 'application/ttml+xml'" },
     ]);
+  });
+
+  describe('per content type', () => {
+    const formats = [['text', 'text/vtt']] as const;
+    const period = vodFixture.periods[0] as (typeof vodFixture.periods)[number];
+    const text = (id: string, mimeType: string) => ({
+      id,
+      contentType: 'text' as const,
+      mimeType,
+      protection: null,
+      renditions: [],
+    });
+    const presentation = {
+      ...vodFixture,
+      periods: [
+        {
+          ...period,
+          tracks: [
+            ...period.tracks,
+            text('t-vtt', 'text/vtt'),
+            text('t-ttml', 'application/ttml+xml'),
+          ],
+        },
+      ],
+    };
+
+    it('lists the tracks of its type that can play', () => {
+      const { bus, registry } = stack(['video', 'audio', 'text'], undefined, formats);
+      expect(registry.audio.available).toEqual([]);
+      bus.absorb({ type: 'MANIFEST_LOADED', presentation });
+      expect(registry.video.available.map((t) => t.id)).toEqual(['v']);
+      expect(registry.audio.available.map((t) => t.id)).toEqual(['a']);
+      expect(registry.text.available.map((t) => t.id)).toEqual(['t-vtt']);
+      expect(registry.metadata.available).toEqual([]);
+    });
+
+    it('selects a track, reports it, and turns text off', () => {
+      const { bus, registry } = stack(['video', 'audio', 'text'], undefined, formats);
+      bus.absorb({ type: 'MANIFEST_LOADED', presentation });
+      expect(registry.text.active).toBeNull();
+      registry.text.select('t-vtt');
+      expect(registry.text.active?.id).toBe('t-vtt');
+      expect(registry.audio.active?.id).toBe('a');
+      registry.text.off();
+      expect(registry.text.active).toBeNull();
+      expect(registry.audio.active?.id).toBe('a');
+    });
+
+    it('rejects the id of another type', () => {
+      const { bus, registry } = stack(['video', 'audio', 'text'], undefined, formats);
+      bus.absorb({ type: 'MANIFEST_LOADED', presentation });
+      const rejections: unknown[] = [];
+      bus.on('command:rejected', (payload) => rejections.push(payload));
+      registry.audio.select('t-vtt');
+      expect(registry.text.active).toBeNull();
+      expect(registry.audio.active?.id).toBe('a');
+      expect(rejections).toEqual([
+        { command: 'SELECT_TRACK', reason: 'unknown audio track: t-vtt' },
+      ]);
+    });
   });
 });

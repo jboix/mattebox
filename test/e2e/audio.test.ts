@@ -20,7 +20,7 @@ async function bootPlaying(): Promise<Player> {
 }
 
 function activeAudio(player: Player): string | null {
-  return player.engine.tracks.active('audio')?.id ?? null;
+  return player.engine.tracks.audio.active?.id ?? null;
 }
 
 it('24. audio plays alongside video through its own SourceBuffer', async () => {
@@ -35,10 +35,10 @@ it('24. audio plays alongside video through its own SourceBuffer', async () => {
 it('25. selecting French stays in the current group', async () => {
   const player = await bootPlaying();
   const { engine, video } = player;
-  const french = engine.tracks.available.find(
+  const french = engine.tracks.all.find(
     (t) => t.contentType === 'audio' && t.lang === 'fr' && t.id.startsWith('aud-lo'),
   )?.id;
-  engine.tracks.select(french as string);
+  engine.tracks.audio.select(french as string);
   await until(() => activeAudio(player) === french, 'the French track active', 10_000);
   // Playback continues after the audio switch.
   const t1 = video.currentTime;
@@ -99,7 +99,7 @@ it('51. localized rendition names come from the session-data dictionary', async 
   await play(player, 1, 15_000);
   expect(await loaded).toEqual({ count: 1 });
   const names = (player.engine as unknown as { renditionNames: RenditionNamesApi }).renditionNames;
-  const audio = player.engine.tracks.available.filter((t) => t.contentType === 'audio');
+  const audio = player.engine.tracks.audio.available;
   const described = audio.find((t) => t.name === 'English (AD)') as Track;
   expect(names.nameOf(described, 'de-CH')).toBe('Englisch mit Audiodeskription');
   expect(names.nameOf(described, 'it')).toBe('English (AD)');

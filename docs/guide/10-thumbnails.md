@@ -28,9 +28,9 @@ answers `at(time)` with no URL from you.
   a value such as `10x1`. The Representation's `width` and `height` are the
   whole sheet.
 
-The stage selects the image track (`engine.tracks.active('image')`). Only
-then does the HLS adapter fetch its playlist. The engine never buffers an
-image track; images load when you ask for them.
+The stage selects the image track. Only then does the HLS adapter fetch its
+playlist. The engine never buffers an image track; images load when you ask
+for them.
 
 ### From a WebVTT track
 

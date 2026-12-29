@@ -1,17 +1,17 @@
 /**
- * Generic track enumeration and selection, the engine.tracks surface.
- * Every track is enumerated. One whose content type has no registered sink,
- * or that the browser cannot decode, is not selectable: that is how a
- * deployment without text-webvtt degrades gracefully instead of crashing,
- * and how a menu leaves out an AC-3 track in a browser without AC-3.
+ * Track enumeration and selection, the engine.tracks surface. `all` lists
+ * every track. The list of a content type leaves out a track no sink
+ * renders or the browser cannot decode: that is how a deployment without
+ * text-webvtt degrades gracefully instead of crashing, and how a menu
+ * leaves out an AC-3 track in a browser without AC-3.
  */
 
-import type { TracksApi } from '../types/facade.js';
-import type { ContentType, Track, TrackId } from '../types/ir.js';
+import type { CueTracks, TracksApi, TypedTracks } from '../types/facade.js';
+import type { ContentType, Track } from '../types/ir.js';
 import type { KernelState } from '../types/kernel.js';
 import type { Command } from '../types/messages.js';
 import { cueFormat } from './mime.js';
-import { findTrackSite, isTrick } from './presentation.js';
+import { isTrick } from './presentation.js';
 import { isUndecodable } from './reducer.js';
 
 export interface TrackRegistryDeps {
@@ -41,60 +41,57 @@ function allTracks(state: KernelState): readonly Track[] {
 }
 
 export function createTrackRegistry(deps: TrackRegistryDeps): TracksApi {
-  function find(trackId: TrackId): Track | null {
-    return findTrackSite(deps.getState().presentation, trackId)?.track ?? null;
+  /** Why the page cannot select a track, or null when it can. */
+  function refusal(track: Track): string | null {
+    // An I-frame-only track cannot play at normal speed; the trick-play
+    // stage selects it itself, for fast forward and rewind.
+    if (isTrick(track)) return `trick track: ${track.id}`;
+    // The reducer cannot see the sink registry, so the check lives here.
+    if (!deps.hasSink(track.contentType)) return `no sink registered for '${track.contentType}'`;
+    if (!formatPlays(deps, track)) return `no stage plays '${track.mimeType}'`;
+    return null;
+  }
+
+  function typed(contentType: ContentType): TypedTracks {
+    const declared = () =>
+      allTracks(deps.getState()).filter((track) => track.contentType === contentType);
+    return {
+      get available() {
+        return declared().filter(
+          (track) => refusal(track) === null && !isUndecodable(deps.getState(), track),
+        );
+      },
+      get active() {
+        const activeId = deps.getState().tracks.active.get(contentType);
+        return declared().find((track) => track.id === activeId) ?? null;
+      },
+      select(trackId) {
+        const track = declared().find((each) => each.id === trackId);
+        // The id of a subtitle must never change the audio.
+        const reason =
+          track === undefined ? `unknown ${contentType} track: ${trackId}` : refusal(track);
+        if (reason !== null) {
+          deps.emitEvent('command:rejected', { command: 'SELECT_TRACK', reason });
+          return;
+        }
+        deps.dispatch({ type: 'SELECT_TRACK', trackId });
+      },
+    };
+  }
+
+  function cues(contentType: 'text' | 'metadata'): CueTracks {
+    return Object.assign(typed(contentType), {
+      off: () => deps.dispatch({ type: 'DESELECT_TRACK', contentType }),
+    });
   }
 
   return {
-    get available(): readonly Track[] {
+    video: typed('video'),
+    audio: typed('audio'),
+    text: cues('text'),
+    metadata: cues('metadata'),
+    get all() {
       return allTracks(deps.getState());
-    },
-    active(contentType) {
-      const activeId = deps.getState().tracks.active.get(contentType);
-      if (activeId === undefined) return null;
-      return find(activeId);
-    },
-    selectable(trackId) {
-      const track = find(trackId);
-      return (
-        track !== null &&
-        !isTrick(track) &&
-        deps.hasSink(track.contentType) &&
-        formatPlays(deps, track) &&
-        !isUndecodable(deps.getState(), track)
-      );
-    },
-    select(trackId) {
-      const track = find(trackId);
-      // An I-frame-only track cannot play at normal speed; the trick-play
-      // stage selects it itself, for fast forward and rewind.
-      if (track !== null && isTrick(track)) {
-        deps.emitEvent('command:rejected', {
-          command: 'SELECT_TRACK',
-          reason: `trick track: ${trackId}`,
-        });
-        return;
-      }
-      if (track !== null && !deps.hasSink(track.contentType)) {
-        // Selecting a track nothing can render is refused up front; the
-        // reducer cannot see the sink registry, so the check lives here.
-        deps.emitEvent('command:rejected', {
-          command: 'SELECT_TRACK',
-          reason: `no sink registered for '${track.contentType}'`,
-        });
-        return;
-      }
-      if (track !== null && !formatPlays(deps, track)) {
-        deps.emitEvent('command:rejected', {
-          command: 'SELECT_TRACK',
-          reason: `no stage plays '${track.mimeType}'`,
-        });
-        return;
-      }
-      deps.dispatch({ type: 'SELECT_TRACK', trackId });
-    },
-    deselect(contentType) {
-      deps.dispatch({ type: 'DESELECT_TRACK', contentType });
     },
   };
 }
