@@ -158,6 +158,27 @@ describe('the coupling table', () => {
     expect(audioTracks?.map((t) => t.id)).toEqual(['aac-lo:Stereo', 'aac-hi:Surround']);
   });
 
+  it('audio and subtitles of one group name keep separate ids', () => {
+    const media = (type: string, rest: string) =>
+      `#EXT-X-MEDIA:TYPE=${type},GROUP-ID="main",NAME="English",LANGUAGE="en",${rest}`;
+    const result = parse(
+      [
+        '#EXTM3U',
+        media('AUDIO', 'DEFAULT=YES,URI="audio.m3u8"'),
+        media('SUBTITLES', 'URI="subtitles.m3u8"'),
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="main",SUBTITLES="main"',
+        'video.m3u8',
+      ].join('\n'),
+      BASE,
+    );
+    const tracks = result.presentation?.periods[0]?.tracks ?? [];
+    expect(tracks.map((t) => [t.contentType, t.id, t.renditions[0]?.id])).toEqual([
+      ['video', 'video-main', 'v-800000'],
+      ['audio', 'main:English', 'main:English'],
+      ['text', 'main:English:text', 'main:English:text'],
+    ]);
+  });
+
   it('a real SRG SSR master couples audio and subtitles per variant', () => {
     const result = parse(fixture('srgssr-rts-vod-master.m3u8'), BASE);
     expect(result.error).toBeNull();

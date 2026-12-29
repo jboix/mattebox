@@ -586,12 +586,25 @@ function characteristicsOf(entry: MediaEntry): string[] {
 }
 
 /**
+ * The id of an EXT-X-MEDIA entry: its group and its name. RFC 8216
+ * §4.3.4.1.1 scopes a group to its TYPE, so an audio and a subtitle entry
+ * can share both. The later one then takes its content type at the end,
+ * where the group stays the prefix a coupling matches.
+ */
+function mediaId(entry: MediaEntry, contentType: 'audio' | 'text', ids: Set<string>): string {
+  const plain = `${entry.groupId}:${entry.name}`;
+  const id = ids.has(plain) ? `${plain}:${contentType}` : plain;
+  ids.add(id);
+  return id;
+}
+
+/**
  * RFC 8216bis §4.4.6.1: a CLOSED-CAPTIONS rendition names an in-band
  * caption channel inside the video: a CEA-608 channel (INSTREAM-ID CC1 to
  * CC4) or a CEA-708 service (SERVICE1 to SERVICE63). It becomes a text
  * track with no segments; a caption stage reads the cues from the video.
  */
-function captionTrack(entry: MediaEntry): Track | null {
+function captionTrack(entry: MediaEntry, ids: Set<string>): Track | null {
   if (entry.type !== 'CLOSED-CAPTIONS') return null;
   const instreamId = entry.attributes['INSTREAM-ID'] ?? '';
   const mimeType = /^CC[1-4]$/.test(instreamId)
@@ -602,7 +615,7 @@ function captionTrack(entry: MediaEntry): Track | null {
   if (mimeType === null) return null;
   const characteristics = characteristicsOf(entry);
   return {
-    id: `${entry.groupId}:${entry.name}`,
+    id: mediaId(entry, 'text', ids),
     contentType: 'text',
     mimeType,
     name: entry.name,
@@ -1017,8 +1030,9 @@ export function parse(
   }
 
   const soundtracks = new Map<string, { groups: Set<string>; renditions: Rendition[] }>();
+  const ids = new Set<string>();
   for (const entry of mediaEntries) {
-    const caption = captionTrack(entry);
+    const caption = captionTrack(entry, ids);
     if (caption !== null) {
       tracks.push(caption);
       continue;
@@ -1035,8 +1049,9 @@ export function parse(
     );
     const mimeType =
       contentType === 'audio' ? 'audio/mp4' : text !== null ? 'application/mp4' : 'text/vtt';
+    const id = mediaId(entry, contentType, ids);
     const rendition: Rendition = {
-      id: `${entry.groupId}:${entry.name}`,
+      id,
       bitrate: 0,
       codecs: contentType === 'audio' ? audio : text,
       mimeType,
@@ -1061,7 +1076,7 @@ export function parse(
       soundtracks.set(key, { groups: new Set([entry.groupId]), renditions });
     const characteristics = characteristicsOf(entry);
     tracks.push({
-      id: `${entry.groupId}:${entry.name}`,
+      id,
       contentType,
       mimeType,
       name: entry.name,
